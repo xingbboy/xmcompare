@@ -9,7 +9,9 @@
 
 class QAction;
 class QActionGroup;
+class QCheckBox;
 class QLabel;
+class QLineEdit;
 class QTimer;
 class QToolBar;
 class QSplitter;
@@ -77,9 +79,18 @@ private:
     void setEncodingOverride(bool leftSide, const QString &encoding);
     void setEditorFontSize(int pointSize);
     void toggleEditing(bool enabled);
+    void saveEditedFiles();
+    bool writeSideToDisk(bool leftSide, const QString &text, QString *errorMessage);
+    void reloadPreservingView();
+    void copySectionToSide(bool leftTarget, bool allSections);
+    void showFindBar();
+    void hideFindBar();
+    void findNext(bool backward);
+    void updateFindHighlights();
     void scrollEditorToLine(CodeEditor *editor, int lineNumber);
     void scrollEditorToBlock(CodeEditor *editor, int blockNumber);
     void setActiveSide(bool leftSide);
+    CodeEditor *activeEditor() const;
     static QString viewModeKey(ViewMode mode);
     static ViewMode viewModeFromKey(const QString &key, ViewMode fallback);
 
@@ -111,6 +122,10 @@ private:
     QAction *m_formatAction = nullptr;
     QAction *m_copyAction = nullptr;
     QAction *m_editAction = nullptr;
+    QAction *m_saveAction = nullptr;
+    QAction *m_copyToLeftAction = nullptr;
+    QAction *m_copyToRightAction = nullptr;
+    QAction *m_copyAllAction = nullptr;
     QAction *m_prevSectionAction = nullptr;
     QAction *m_nextSectionAction = nullptr;
     QAction *m_partialAction = nullptr;
@@ -136,6 +151,11 @@ private:
     QLabel *m_eolLabel = nullptr;
     QLabel *m_positionLabel = nullptr;
     QLabel *m_loadTimeLabel = nullptr;
+
+    QWidget *m_findBar = nullptr;
+    QLineEdit *m_findEdit = nullptr;
+    QCheckBox *m_findCaseCheck = nullptr;
+    QLabel *m_findInfoLabel = nullptr;
 
     QTimer *m_editTimer = nullptr;
     QTimer *m_fillTimer = nullptr;

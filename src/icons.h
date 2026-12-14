@@ -26,6 +26,7 @@ enum class IconKind {
     Reload,
     Format,
     Edit,
+    Save,
     Partial,
     Minor,
     UpDown,

@@ -36,6 +36,7 @@ MainWindow::MainWindow(QWidget *parent)
     buildUi();
     buildMenus();
     wireHomePage();
+    loadRecentPaths();
     refreshHomeSessions();
 
     m_saveTimer = new QTimer(this);
@@ -260,12 +261,20 @@ ComparePage *MainWindow::addComparePage(ComparePage *page, bool activate)
             });
     connect(page, &ComparePage::stateChanged, this, [this, page]() { scheduleSave(page); });
 
+    if (auto *folderPage = qobject_cast<FolderComparePage *>(page)) {
+        connect(folderPage, &FolderComparePage::textCompareRequested, this,
+                [this](const QString &left, const QString &right) {
+                    openSession(SessionType::Text, left, right);
+                });
+    }
+
     if (activate) {
         m_tabs->setCurrentIndex(index);
         m_stack->setCurrentWidget(m_tabs);
     }
 
     handlePathsChanged(page, page->leftPath(), page->rightPath());
+    rememberRecentPaths(page->leftPath(), page->rightPath());
     updateWindowTitle();
     updateMenuState();
     return page;
@@ -508,8 +517,58 @@ void MainWindow::closeAllSessions()
 
 void MainWindow::refreshHomeSessions()
 {
+    if (!m_home)
+        return;
+    m_home->setSessions(m_store.sessions());
+    m_home->setRecentPaths(m_recentLeft, m_recentRight);
+}
+
+void MainWindow::loadRecentPaths()
+{
+    QSettings settings;
+    settings.beginGroup(QStringLiteral("recentPaths"));
+    m_recentLeft = settings.value(QStringLiteral("left")).toStringList();
+    m_recentRight = settings.value(QStringLiteral("right")).toStringList();
+    settings.endGroup();
+    for (QStringList *list : {&m_recentLeft, &m_recentRight}) {
+        while (list->size() > 10)
+            list->removeLast();
+    }
     if (m_home)
-        m_home->setSessions(m_store.sessions());
+        m_home->setRecentPaths(m_recentLeft, m_recentRight);
+}
+
+void MainWindow::rememberRecentPaths(const QString &left, const QString &right)
+{
+    const auto remember = [](QStringList &list, const QString &path) {
+        const QString clean = QDir::cleanPath(path.trimmed());
+        if (clean.isEmpty())
+            return false;
+        for (int i = list.size() - 1; i >= 0; --i) {
+            if (list.at(i).compare(clean, Qt::CaseInsensitive) == 0)
+                list.removeAt(i);
+        }
+        list.prepend(clean);
+        while (list.size() > 10)
+            list.removeLast();
+        return true;
+    };
+
+    const bool changed = remember(m_recentLeft, left) | remember(m_recentRight, right);
+    if (!changed)
+        return;
+    saveRecentPaths();
+    if (m_home)
+        m_home->setRecentPaths(m_recentLeft, m_recentRight);
+}
+
+void MainWindow::saveRecentPaths()
+{
+    QSettings settings;
+    settings.beginGroup(QStringLiteral("recentPaths"));
+    settings.setValue(QStringLiteral("left"), m_recentLeft);
+    settings.setValue(QStringLiteral("right"), m_recentRight);
+    settings.endGroup();
 }
 
 void MainWindow::updateWindowTitle()

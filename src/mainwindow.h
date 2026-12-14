@@ -5,6 +5,7 @@
 #include <QHash>
 #include <QMainWindow>
 #include <QSet>
+#include <QStringList>
 
 class QAction;
 class QStackedWidget;
@@ -42,6 +43,9 @@ private:
     void closeAllSessions();
     void handlePathsChanged(ComparePage *page, const QString &left, const QString &right);
     void refreshHomeSessions();
+    void loadRecentPaths();
+    void rememberRecentPaths(const QString &left, const QString &right);
+    void saveRecentPaths();
     void updateWindowTitle();
     void updateMenuState();
     void removePageMapping(ComparePage *page);
@@ -59,6 +63,8 @@ private:
     QHash<ComparePage *, QString> m_pageSessionIds;
     QSet<ComparePage *> m_pendingSaves;
     QTimer *m_saveTimer = nullptr;
+    QStringList m_recentLeft;
+    QStringList m_recentRight;
 
     QAction *m_closeAction = nullptr;
     QAction *m_closeAllAction = nullptr;

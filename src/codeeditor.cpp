@@ -227,15 +227,43 @@ void CodeEditor::setDiffHighlights(const QSet<int> &changedBlocks, const QSet<in
     appendSpans(changedSpans, QColor(0xa9, 0xcd, 0xef));
     appendSpans(minorSpans, QColor(0xff, 0xdc, 0x8a));
 
-    setExtraSelections(selections);
+    m_diffSelections = selections;
+    applyExtraSelections();
     m_lineNumberArea->update();
+}
+
+void CodeEditor::setFindRanges(const QVector<QPair<int, int>> &ranges)
+{
+    m_findSelections.clear();
+    const int limit = qMax(0, document()->characterCount() - 1);
+    for (const QPair<int, int> &range : ranges) {
+        const int start = qBound(0, range.first, limit);
+        const int end = qBound(start, range.second, limit);
+        if (end <= start)
+            continue;
+        QTextEdit::ExtraSelection selection;
+        QTextCursor cursor(document());
+        cursor.setPosition(start);
+        cursor.setPosition(end, QTextCursor::KeepAnchor);
+        selection.cursor = cursor;
+        selection.format.setBackground(QColor(0xff, 0xe4, 0x8a));
+        selection.format.setForeground(QColor(0x2b, 0x2b, 0x2b));
+        m_findSelections.append(selection);
+    }
+    applyExtraSelections();
+}
+
+void CodeEditor::applyExtraSelections()
+{
+    setExtraSelections(m_diffSelections + m_findSelections);
 }
 
 void CodeEditor::clearDiffHighlights()
 {
     m_changedBlocks.clear();
     m_minorBlocks.clear();
-    setExtraSelections({});
+    m_diffSelections.clear();
+    applyExtraSelections();
     m_lineNumberArea->update();
 }
 

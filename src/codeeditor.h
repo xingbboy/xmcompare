@@ -1,8 +1,11 @@
 #pragma once
 
 #include <QHash>
+#include <QList>
+#include <QPair>
 #include <QPlainTextEdit>
 #include <QSet>
+#include <QTextEdit>
 #include <QVector>
 
 class LineNumberArea;
@@ -28,6 +31,7 @@ public:
     void setDiffHighlights(const QSet<int> &changedBlocks, const QSet<int> &minorBlocks,
                            const QHash<int, QVector<InlineSpan>> &changedSpans = {},
                            const QHash<int, QVector<InlineSpan>> &minorSpans = {});
+    void setFindRanges(const QVector<QPair<int, int>> &ranges);
     void clearDiffHighlights();
 
     void setMonoFontFamily(const QString &family);
@@ -41,9 +45,13 @@ private slots:
     void updateLineNumberArea(const QRect &rect, int dy);
 
 private:
+    void applyExtraSelections();
+
     LineNumberArea *m_lineNumberArea = nullptr;
     QVector<int> m_lineNumbers;
     QSet<int> m_changedBlocks;
     QSet<int> m_minorBlocks;
+    QList<QTextEdit::ExtraSelection> m_diffSelections;
+    QList<QTextEdit::ExtraSelection> m_findSelections;
     QString m_fontFamily;
 };

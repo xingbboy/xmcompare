@@ -2,6 +2,7 @@
 
 #include "icons.h"
 
+#include <QComboBox>
 #include <QDir>
 #include <QDragEnterEvent>
 #include <QDragLeaveEvent>
@@ -14,10 +15,12 @@
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMenu>
 #include <QMessageBox>
 #include <QMimeData>
 #include <QPushButton>
+#include <QSignalBlocker>
 #include <QStyle>
 #include <QToolButton>
 #include <QTreeWidget>
@@ -70,11 +73,23 @@ public:
         hint->setAlignment(Qt::AlignCenter);
         layout->addWidget(hint);
 
-        m_pathLabel = new QLabel(QStringLiteral("尚未选择"), this);
-        m_pathLabel->setStyleSheet(QStringLiteral("color: #8a9098;"));
-        m_pathLabel->setAlignment(Qt::AlignCenter);
-        m_pathLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-        layout->addWidget(m_pathLabel);
+        m_pathEdit = new QComboBox(this);
+        m_pathEdit->setEditable(true);
+        m_pathEdit->setInsertPolicy(QComboBox::NoInsert);
+        m_pathEdit->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+        m_pathEdit->setFixedHeight(21);
+        m_pathEdit->lineEdit()->setAlignment(Qt::AlignCenter);
+        m_pathEdit->lineEdit()->setPlaceholderText(QStringLiteral("尚未选择"));
+        m_pathEdit->setToolTip(QStringLiteral("可直接输入路径，或从最近路径中选择"));
+        m_pathEdit->setStyleSheet(QStringLiteral(
+            "QComboBox { background: transparent; border: none; color: #8a9098; }"
+            "QComboBox QAbstractItemView { background: #ffffff; border: 1px solid #c3ccd6;"
+            " selection-background-color: #cfe3f7; selection-color: #10233a; }"));
+        layout->addWidget(m_pathEdit);
+        connect(m_pathEdit, QOverload<int>::of(&QComboBox::activated), this,
+                [this](int) { setPath(m_pathEdit->currentText()); });
+        connect(m_pathEdit->lineEdit(), &QLineEdit::returnPressed, this,
+                [this]() { setPath(m_pathEdit->currentText()); });
 
         auto *browseButton = new QToolButton(this);
         browseButton->setText(QStringLiteral("浏览…"));
@@ -117,19 +132,49 @@ public:
         if (clean == m_path)
             return;
         m_path = clean;
-        if (m_path.isEmpty()) {
-            m_pathLabel->setText(QStringLiteral("尚未选择"));
-            m_pathLabel->setStyleSheet(QStringLiteral("color: #8a9098;"));
-            m_pathLabel->setToolTip(QString());
-        } else {
-            m_pathLabel->setText(QDir::toNativeSeparators(m_path));
-            m_pathLabel->setStyleSheet(QStringLiteral("color: #1565c0;"));
-            m_pathLabel->setToolTip(QDir::toNativeSeparators(m_path));
+        {
+            const QSignalBlocker blocker(m_pathEdit);
+            if (m_path.isEmpty())
+                m_pathEdit->setEditText(QString());
+            else
+                m_pathEdit->setEditText(QDir::toNativeSeparators(m_path));
         }
+        m_pathEdit->setStyleSheet(m_path.isEmpty()
+                                      ? QStringLiteral(
+                                            "QComboBox { background: transparent; border: none;"
+                                            " color: #8a9098; }"
+                                            "QComboBox QAbstractItemView { background: #ffffff;"
+                                            " border: 1px solid #c3ccd6;"
+                                            " selection-background-color: #cfe3f7;"
+                                            " selection-color: #10233a; }")
+                                      : QStringLiteral(
+                                            "QComboBox { background: transparent; border: none;"
+                                            " color: #1565c0; }"
+                                            "QComboBox QAbstractItemView { background: #ffffff;"
+                                            " border: 1px solid #c3ccd6;"
+                                            " selection-background-color: #cfe3f7;"
+                                            " selection-color: #10233a; }"));
+        m_pathEdit->setToolTip(m_path.isEmpty()
+                                   ? QStringLiteral("可直接输入路径，或从最近路径中选择")
+                                   : QDir::toNativeSeparators(m_path));
         setProperty("filled", !m_path.isEmpty());
         style()->unpolish(this);
         style()->polish(this);
         emit pathChanged(m_path);
+    }
+
+    void setRecentPaths(const QStringList &paths)
+    {
+        m_recentPaths = paths;
+        const QSignalBlocker blocker(m_pathEdit);
+        const QString current = m_pathEdit->currentText();
+        m_pathEdit->clear();
+        for (const QString &path : m_recentPaths) {
+            if (path.trimmed().isEmpty())
+                continue;
+            m_pathEdit->addItem(QDir::toNativeSeparators(path));
+        }
+        m_pathEdit->setEditText(current);
     }
 
     QString path() const { return m_path; }
@@ -186,7 +231,8 @@ private:
     bool m_leftSide;
     QString m_path;
     QLabel *m_titleLabel = nullptr;
-    QLabel *m_pathLabel = nullptr;
+    QComboBox *m_pathEdit = nullptr;
+    QStringList m_recentPaths;
 };
 
 HomePage::HomePage(QWidget *parent)
@@ -475,6 +521,114 @@ void HomePage::setSessions(const QVector<SessionInfo> &sessions)
 {
     m_sessions = sessions;
     rebuildSessionTree();
+}
+
+void HomePage::setRecentPaths(const QStringList &left, const QStringList &right)
+{
+    m_recentLeft = left;
+    m_recentRight = right;
+    if (m_leftZone)
+        m_leftZone->setRecentPaths(m_recentLeft);
+    if (m_rightZone)
+        m_rightZone->setRecentPaths(m_recentRight);
+}
+
+void HomePage::dragEnterEvent(QDragEnterEvent *event)
+{
+    if (!event->mimeData()->hasUrls()) {
+        event->ignore();
+        return;
+    }
+    for (const QUrl &url : event->mimeData()->urls()) {
+        if (url.isLocalFile()) {
+            event->acceptProposedAction();
+            return;
+        }
+    }
+    event->ignore();
+}
+
+void HomePage::dropEvent(QDropEvent *event)
+{
+    if (!event->mimeData()->hasUrls()) {
+        event->ignore();
+        return;
+    }
+
+    QStringList paths;
+    for (const QUrl &url : event->mimeData()->urls()) {
+        if (!url.isLocalFile())
+            continue;
+        const QString path = QDir::cleanPath(url.toLocalFile());
+        if (path.isEmpty() || paths.contains(path))
+            continue;
+        paths.append(path);
+    }
+
+    if (paths.isEmpty()) {
+        event->ignore();
+        return;
+    }
+    event->acceptProposedAction();
+    handleDroppedPaths(paths);
+}
+
+void HomePage::handleDroppedPaths(const QStringList &paths)
+{
+    const auto showHint = [this](const QString &text, bool error) {
+        if (!m_hintLabel)
+            return;
+        m_hintLabel->setText(text);
+        m_hintLabel->setStyleSheet(error ? QStringLiteral("color: #b00020;")
+                                         : QStringLiteral("color: #7d858e;"));
+    };
+
+    // 拖入时先一次性填好两侧再决定是否打开，避免旧路径的另一侧触发中途自动比较。
+    const auto setZonePaths = [this](const QString &left, const QString &right) {
+        const bool guard = m_autoOpening;
+        m_autoOpening = true;
+        m_leftZone->setPath(left);
+        m_rightZone->setPath(right);
+        m_autoOpening = guard;
+        updateCompareButton();
+    };
+
+    if (paths.size() > 2) {
+        QMessageBox::information(this, QStringLiteral("拖入路径过多"),
+                                 QStringLiteral("一次最多拖入两个路径（左侧与右侧）。"));
+        showHint(QStringLiteral("一次最多比较两个路径"), true);
+        return;
+    }
+
+    if (paths.size() == 1) {
+        const QString single = paths.first();
+        const QFileInfo info(single);
+        if (!info.exists()) {
+            showHint(QStringLiteral("路径不存在：%1").arg(QDir::toNativeSeparators(single)), true);
+            return;
+        }
+        if (info.isDir()) {
+            QDir dir(single);
+            const QFileInfoList children =
+                dir.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
+            if (children.size() == 2) {
+                setZonePaths(children.at(0).absoluteFilePath(), children.at(1).absoluteFilePath());
+                openFromDropZones();
+                return;
+            }
+        }
+        if (m_leftZone->path().isEmpty()) {
+            setZonePaths(single, m_rightZone->path());
+            showHint(QStringLiteral("已填入左侧，请再拖入或选择右侧"), false);
+        } else {
+            setZonePaths(m_leftZone->path(), single);
+            showHint(QStringLiteral("已填入右侧"), false);
+        }
+        return;
+    }
+
+    setZonePaths(paths.at(0), paths.at(1));
+    openFromDropZones();
 }
 
 void HomePage::clearDropZones()

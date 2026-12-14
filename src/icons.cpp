@@ -369,6 +369,20 @@ QIcon buildIcon(IconKind kind)
         p.drawLine(QPointF(7.5, 20.0), QPointF(12.0, 24.5));
         break;
     }
+    case IconKind::Save: {
+        p.setPen(QPen(kBlue, 1.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.setBrush(QColor(0xf2, 0xf7, 0xfc));
+        QPolygonF body;
+        body << QPointF(6.0, 4.0) << QPointF(23.0, 4.0) << QPointF(28.0, 9.0)
+             << QPointF(28.0, 28.0) << QPointF(6.0, 28.0);
+        p.drawPolygon(body);
+        p.setPen(QPen(kSteel, 1.2));
+        p.setBrush(QColor(0xff, 0xff, 0xff));
+        p.drawRect(QRectF(10.0, 4.5, 12.0, 8.0));
+        p.setBrush(QColor(0xd6, 0xe6, 0xf5));
+        p.drawRect(QRectF(10.0, 18.0, 14.0, 10.0));
+        break;
+    }
     case IconKind::Partial: {
         drawPage(p, QRectF(7.0, 3.5, 18.0, 25.0), kSteel, false);
         p.setPen(QPen(kPurple, 2.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));

@@ -76,4 +76,6 @@ public:
                        const TextCompareOptions &options) const;
 
     static QStringList splitLines(const QString &text);
+    static QByteArray encodeText(const QString &text, const QString &encodingName,
+                                 QString *errorMessage = nullptr);
 };

@@ -2,6 +2,7 @@
 
 #include "sessionstore.h"
 
+#include <QStringList>
 #include <QVector>
 #include <QWidget>
 
@@ -9,6 +10,8 @@ class QLabel;
 class QPushButton;
 class QTreeWidget;
 class QTreeWidgetItem;
+class QDragEnterEvent;
+class QDropEvent;
 class PathDropZone;
 
 class HomePage : public QWidget {
@@ -18,6 +21,7 @@ public:
     explicit HomePage(QWidget *parent = nullptr);
 
     void setSessions(const QVector<SessionInfo> &sessions);
+    void setRecentPaths(const QStringList &left, const QStringList &right);
     void clearDropZones();
 
 signals:
@@ -37,6 +41,11 @@ private:
     void updateCompareButton();
     void openFromDropZones();
     void showSessionContextMenu(const QPoint &position);
+    void handleDroppedPaths(const QStringList &paths);
+
+protected:
+    void dragEnterEvent(QDragEnterEvent *event) override;
+    void dropEvent(QDropEvent *event) override;
 
     QVector<SessionInfo> m_sessions;
     QTreeWidget *m_sessionTree = nullptr;
@@ -46,4 +55,6 @@ private:
     QPushButton *m_clearButton = nullptr;
     QLabel *m_hintLabel = nullptr;
     bool m_autoOpening = false;
+    QStringList m_recentLeft;
+    QStringList m_recentRight;
 };

@@ -43,10 +43,15 @@ public:
     QJsonObject viewState() const override;
     void applyViewState(const QJsonObject &state) override;
 
+signals:
+    void textCompareRequested(const QString &leftPath, const QString &rightPath);
+
 private:
     enum class StatusFilter {
         All,
         Different,
+        LeftOnly,
+        RightOnly,
         Same,
         Newer,
         Older
@@ -88,7 +93,14 @@ private:
     void selectFilteredResults();
     void openSelectedEntry(bool revealInFolder, bool showProperties);
     void copySelectionToOtherSide();
+    void copySelectionToSide(bool leftTarget);
+    void copyPathsToSide(const QStringList &paths, bool leftTarget);
     void deleteSelection();
+    void openTextCompareForSelection();
+    void setStatusFilter(StatusFilter filter);
+    void updateDisplayActions();
+    void sortByColumn(int column);
+    bool nodeLess(const FolderNode *a, const FolderNode *b) const;
 
     QStringList selectedPaths(QTreeView *tree) const;
     void restoreSelection(const QStringList &leftPaths, const QStringList &rightPaths);
@@ -116,6 +128,12 @@ private:
     QAction *m_newerAction = nullptr;
     QAction *m_olderAction = nullptr;
     QAction *m_filterAction = nullptr;
+    QAction *m_displayAction = nullptr;
+    QAction *m_displayAllAction = nullptr;
+    QAction *m_displayDiffAction = nullptr;
+    QAction *m_displayLeftAction = nullptr;
+    QAction *m_displayRightAction = nullptr;
+    QAction *m_displaySameAction = nullptr;
     QAction *m_rulesAction = nullptr;
     QAction *m_contentAction = nullptr;
     QAction *m_copyAction = nullptr;
@@ -152,6 +170,8 @@ private:
     StatusFilter m_statusFilter = StatusFilter::All;
     bool m_filterEnabled = false;
     QString m_filterPattern;
+    int m_sortColumn = 0;
+    Qt::SortOrder m_sortOrder = Qt::AscendingOrder;
 
     bool m_leftActive = true;
     bool m_syncingSelection = false;

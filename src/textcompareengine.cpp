@@ -417,6 +417,51 @@ bool computeMyersMatches(const QStringList &leftLines, const QStringList &rightL
 
 } // namespace
 
+QByteArray TextCompareEngine::encodeText(const QString &text, const QString &encodingName,
+                                         QString *errorMessage)
+{
+    QString name = encodingName.trimmed();
+    if (name.isEmpty() || name == QStringLiteral("自动"))
+        name = QStringLiteral("UTF-8");
+
+    QByteArray result;
+    bool ok = false;
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+    QStringConverter::Encoding encoding = QStringConverter::Utf8;
+    bool supported = true;
+    if (name == QLatin1String("UTF-8")) {
+        encoding = QStringConverter::Utf8;
+    } else if (name == QLatin1String("UTF-16") || name == QLatin1String("UTF-16 LE")) {
+        encoding = QStringConverter::Utf16LE;
+    } else if (name == QLatin1String("UTF-16 BE")) {
+        encoding = QStringConverter::Utf16BE;
+    } else if (name == QLatin1String("Latin-1")) {
+        encoding = QStringConverter::Latin1;
+    } else {
+        supported = false;
+    }
+
+    if (supported) {
+        QStringEncoder encoder(encoding);
+        result = encoder.encode(text);
+        ok = !encoder.hasError();
+    }
+#else
+    QTextCodec *codec = QTextCodec::codecForName(name.toUtf8());
+    if (codec) {
+        result = codec->fromUnicode(text);
+        ok = true;
+    }
+#endif
+
+    if (!ok) {
+        result = text.toUtf8();
+        if (errorMessage)
+            *errorMessage = QStringLiteral("编码 %1 不可用，已改用 UTF-8 保存。").arg(name);
+    }
+    return result;
+}
+
 QStringList TextCompareEngine::splitLines(const QString &text)
 {
     QString value = text;
