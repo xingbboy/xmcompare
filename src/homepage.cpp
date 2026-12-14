@@ -269,14 +269,14 @@ QWidget *HomePage::createSidebar()
     m_sessionTree->setFont(treeFont);
     layout->addWidget(m_sessionTree, 1);
 
-    auto *footer = new QLabel(QStringLiteral("会话记录保存在本机配置中"), sidebar);
+    auto *footer = new QLabel(QStringLiteral("会话记录保存在用户目录"), sidebar);
     footer->setStyleSheet(QStringLiteral("color: #969ca4;"));
     QFont footerFont = footer->font();
     footerFont.setPointSizeF(7.5);
     footer->setFont(footerFont);
     layout->addWidget(footer);
 
-    connect(m_sessionTree, &QTreeWidget::itemClicked, this, [this](QTreeWidgetItem *item, int) {
+    connect(m_sessionTree, &QTreeWidget::itemDoubleClicked, this, [this](QTreeWidgetItem *item, int) {
         if (!item)
             return;
         const QString id = item->data(0, Qt::UserRole).toString();
@@ -498,8 +498,8 @@ void HomePage::rebuildSessionTree()
     }
 
     const QStringList order = {QStringLiteral("今天"), QStringLiteral("昨天"),
-                               QStringLiteral("本周"), QStringLiteral("本月"),
-                               QStringLiteral("更早")};
+                               QStringLiteral("2 天前"), QStringLiteral("3 天前"),
+                               QStringLiteral("4-6 天前"), QStringLiteral("超过 6 天以前")};
     QHash<QString, QTreeWidgetItem *> groups;
 
     for (const SessionInfo &session : m_sessions) {

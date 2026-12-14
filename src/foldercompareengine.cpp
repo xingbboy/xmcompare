@@ -252,14 +252,17 @@ EntryStatus FolderCompareEngine::evaluateNode(FolderNode *node)
     if (node->left.size != node->right.size)
         return EntryStatus::Different;
 
+    // 逐字节比较模式以内容为准：大小相同但时间戳不同、内容相同则视为相同。
+    if (m_options.compareContents) {
+        return sameFileContent(node->left.path, node->right.path) ? EntryStatus::Same
+                                                                  : EntryStatus::Different;
+    }
+
     if (m_options.compareTimestamps) {
         const qint64 delta = qAbs(node->left.modified.secsTo(node->right.modified));
         if (delta > m_options.timestampToleranceSeconds)
             return EntryStatus::Different;
     }
-
-    if (m_options.compareContents && !sameFileContent(node->left.path, node->right.path))
-        return EntryStatus::Different;
 
     return EntryStatus::Same;
 }

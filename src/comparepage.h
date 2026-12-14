@@ -2,6 +2,7 @@
 
 #include "common.h"
 
+#include <QJsonObject>
 #include <QWidget>
 
 class ComparePage : public QWidget {
@@ -29,7 +30,13 @@ public:
     virtual bool supportsFind() const { return false; }
     virtual void findText() { }
 
+    virtual QJsonObject sessionOptions() const { return {}; }
+    virtual void applySessionOptions(const QJsonObject &options) { Q_UNUSED(options) }
+    virtual QJsonObject viewState() const { return {}; }
+    virtual void applyViewState(const QJsonObject &state) { Q_UNUSED(state) }
+
 signals:
     void homeRequested();
     void pathsChanged(const QString &left, const QString &right);
+    void stateChanged();
 };

@@ -7,6 +7,8 @@
 #include <QScrollBar>
 #include <QTextBlock>
 
+#include <algorithm>
+
 class LineNumberArea : public QWidget {
 public:
     explicit LineNumberArea(CodeEditor *editor)
@@ -159,7 +161,17 @@ int CodeEditor::blockForLineNumber(int lineNumber) const
     return 0;
 }
 
-void CodeEditor::setDiffHighlights(const QSet<int> &changedBlocks, const QSet<int> &minorBlocks)
+qreal CodeEditor::blockTop(int blockNumber) const
+{
+    const QTextBlock block = document()->findBlockByNumber(blockNumber);
+    if (!block.isValid())
+        return -1;
+    return blockBoundingRect(block).top();
+}
+
+void CodeEditor::setDiffHighlights(const QSet<int> &changedBlocks, const QSet<int> &minorBlocks,
+                                   const QHash<int, QVector<InlineSpan>> &changedSpans,
+                                   const QHash<int, QVector<InlineSpan>> &minorSpans)
 {
     m_changedBlocks = changedBlocks;
     m_minorBlocks = minorBlocks;
@@ -184,6 +196,42 @@ void CodeEditor::setDiffHighlights(const QSet<int> &changedBlocks, const QSet<in
         if (blockNumber >= 0 && blockNumber < blockCount())
             selections.append(makeSelection(blockNumber, QColor(0xff, 0xf1, 0xc8)));
     }
+
+    // 行内字符级片段：在大致相同的底色上加更深的标记，避免整行一片同色。
+    constexpr int kMaxInlineSelections = 4000;
+    int inlineCount = 0;
+    auto appendSpans = [&](const QHash<int, QVector<InlineSpan>> &spans, const QColor &color) {
+        if (spans.isEmpty())
+            return;
+        QList<int> blocks = spans.keys();
+        std::sort(blocks.begin(), blocks.end());
+        for (int blockNumber : blocks) {
+            if (inlineCount >= kMaxInlineSelections)
+                return;
+            const QTextBlock block = document()->findBlockByNumber(blockNumber);
+            if (!block.isValid())
+                continue;
+            const int blockLength = qMax(0, block.length() - 1);
+            for (const InlineSpan &span : spans.value(blockNumber)) {
+                if (inlineCount >= kMaxInlineSelections)
+                    return;
+                const int start = qBound(0, span.start, blockLength);
+                const int end = qBound(start, span.start + span.length, blockLength);
+                if (end <= start)
+                    continue;
+                QTextEdit::ExtraSelection selection;
+                QTextCursor cursor(block);
+                cursor.setPosition(block.position() + start);
+                cursor.setPosition(block.position() + end, QTextCursor::KeepAnchor);
+                selection.cursor = cursor;
+                selection.format.setBackground(color);
+                selections.append(selection);
+                ++inlineCount;
+            }
+        }
+    };
+    appendSpans(changedSpans, QColor(0xa9, 0xcd, 0xef));
+    appendSpans(minorSpans, QColor(0xff, 0xdc, 0x8a));
 
     setExtraSelections(selections);
     m_lineNumberArea->update();

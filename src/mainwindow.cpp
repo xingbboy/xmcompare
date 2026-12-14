@@ -11,6 +11,7 @@
 #include <QCloseEvent>
 #include <QDesktopServices>
 #include <QDir>
+#include <QFileDialog>
 #include <QFileInfo>
 #include <QKeySequence>
 #include <QMenuBar>
@@ -36,6 +37,11 @@ MainWindow::MainWindow(QWidget *parent)
     buildMenus();
     wireHomePage();
     refreshHomeSessions();
+
+    m_saveTimer = new QTimer(this);
+    m_saveTimer->setSingleShot(true);
+    m_saveTimer->setInterval(1500);
+    connect(m_saveTimer, &QTimer::timeout, this, &MainWindow::flushPendingSaves);
 
     QSettings settings;
     settings.beginGroup(QStringLiteral("window"));
@@ -177,16 +183,18 @@ void MainWindow::buildMenus()
             return;
         }
         const QVector<SessionInfo> sessions = m_store.sessions();
-        for (const SessionInfo &session : sessions)
+        for (const SessionInfo &session : sessions) {
+            forgetPagesOfSession(session.id);
             m_store.remove(session.id);
-        m_store.save();
+        }
         refreshHomeSessions();
     });
     toolsMenu->addSeparator();
-    QAction *openConfig = toolsMenu->addAction(QStringLiteral("打开配置目录"));
+    QAction *openConfig = toolsMenu->addAction(QStringLiteral("打开会话目录"));
     connect(openConfig, &QAction::triggered, this, [this]() {
-        const QFileInfo info(QSettings().fileName());
-        QDesktopServices::openUrl(QUrl::fromLocalFile(info.absolutePath()));
+        const QString directory = SessionStore::sessionsDirectory();
+        QDir().mkpath(directory);
+        QDesktopServices::openUrl(QUrl::fromLocalFile(directory));
     });
 
     QMenu *helpMenu = bar->addMenu(QStringLiteral("帮助(&H)"));
@@ -228,10 +236,9 @@ void MainWindow::wireHomePage()
             [this]() { newSession(SessionType::Text); });
     connect(m_home, &HomePage::sessionChosen, this, &MainWindow::openSessionById);
     connect(m_home, &HomePage::deleteSessionRequested, this, [this](const QString &id) {
-        if (m_store.remove(id)) {
-            m_store.save();
+        forgetPagesOfSession(id);
+        if (m_store.remove(id))
             refreshHomeSessions();
-        }
     });
 }
 
@@ -251,6 +258,7 @@ ComparePage *MainWindow::addComparePage(ComparePage *page, bool activate)
             [this, page](const QString &left, const QString &right) {
                 handlePathsChanged(page, left, right);
             });
+    connect(page, &ComparePage::stateChanged, this, [this, page]() { scheduleSave(page); });
 
     if (activate) {
         m_tabs->setCurrentIndex(index);
@@ -265,6 +273,12 @@ ComparePage *MainWindow::addComparePage(ComparePage *page, bool activate)
 
 void MainWindow::openSession(SessionType type, const QString &left, const QString &right)
 {
+    openSessionInternal(type, left, right, nullptr);
+}
+
+void MainWindow::openSessionInternal(SessionType type, const QString &left, const QString &right,
+                                     const SessionInfo *record)
+{
     const QString leftPath = left.trimmed();
     const QString rightPath = right.trimmed();
 
@@ -273,9 +287,8 @@ void MainWindow::openSession(SessionType type, const QString &left, const QStrin
         if (ComparePage *existing = m_openPages.value(key, nullptr)) {
             m_tabs->setCurrentWidget(existing);
             m_stack->setCurrentWidget(m_tabs);
-            const SessionInfo info = m_store.touch(type, leftPath, rightPath);
-            Q_UNUSED(info)
-            m_store.save();
+            m_store.touch(type, leftPath, rightPath);
+            scheduleSave(existing);
             refreshHomeSessions();
             updateWindowTitle();
             updateMenuState();
@@ -289,32 +302,63 @@ void MainWindow::openSession(SessionType type, const QString &left, const QStrin
     else
         page = new TextComparePage(leftPath, rightPath, m_tabs);
 
+    if (record)
+        applySessionRecord(page, *record);
+
     addComparePage(page, true);
+}
+
+void MainWindow::applySessionRecord(ComparePage *page, const SessionInfo &info)
+{
+    if (!page)
+        return;
+    if (!info.options.isEmpty())
+        page->applySessionOptions(info.options);
+    if (!info.viewState.isEmpty())
+        page->applyViewState(info.viewState);
 }
 
 void MainWindow::openSessionById(const QString &id)
 {
-    const SessionInfo *info = m_store.find(id);
-    if (!info)
+    const SessionInfo *found = m_store.find(id);
+    if (!found)
         return;
-    openSession(info->type, info->leftPath, info->rightPath);
+    const SessionInfo record = *found;
+    openSessionInternal(record.type, record.leftPath, record.rightPath, &record);
 }
 
 void MainWindow::newSession(SessionType type)
 {
-    ComparePage *page = nullptr;
-    if (type == SessionType::Folder)
-        page = new FolderComparePage(QString(), QString(), m_tabs);
-    else
-        page = new TextComparePage(QString(), QString(), m_tabs);
+    const QString left = pickPath(type, true, QDir::homePath());
+    if (left.isEmpty())
+        return;
 
-    addComparePage(page, true);
-    startBrowse(page);
+    const QFileInfo leftInfo(left);
+    const QString rightStart = leftInfo.isDir() ? leftInfo.absoluteFilePath()
+                                                : leftInfo.absolutePath();
+    const QString right = pickPath(type, false, rightStart);
+    if (right.isEmpty())
+        return;
+    openSession(type, left, right);
 }
 
-void MainWindow::startBrowse(ComparePage *page)
+QString MainWindow::pickPath(SessionType type, bool leftSide, const QString &start)
 {
-    QTimer::singleShot(0, page, [page]() { page->browseLeft(); });
+    const bool folder = type == SessionType::Folder;
+    const QString title = QStringLiteral("%1比较 - 选择%2%3")
+                              .arg(folder ? QStringLiteral("文件夹") : QStringLiteral("文本"),
+                                   leftSide ? QStringLiteral("左侧") : QStringLiteral("右侧"),
+                                   folder ? QStringLiteral("文件夹") : QStringLiteral("文件"));
+    QString directory = start;
+    if (directory.isEmpty() || !QFileInfo::exists(directory))
+        directory = QDir::homePath();
+
+    if (folder) {
+        return QFileDialog::getExistingDirectory(
+            this, title, directory,
+            QFileDialog::ShowDirsOnly | QFileDialog::DontResolveSymlinks);
+    }
+    return QFileDialog::getOpenFileName(this, title, directory);
 }
 
 void MainWindow::handlePathsChanged(ComparePage *page, const QString &left, const QString &right)
@@ -337,13 +381,68 @@ void MainWindow::handlePathsChanged(ComparePage *page, const QString &left, cons
         } else {
             m_openPages.insert(key, page);
         }
-        m_store.touch(page->sessionType(), left, right);
-        m_store.save();
+        const SessionInfo info = m_store.touch(page->sessionType(), left, right);
+        m_pageSessionIds.insert(page, info.id);
         refreshHomeSessions();
+        scheduleSave(page);
+    } else {
+        m_pageSessionIds.remove(page);
     }
 
     updateWindowTitle();
     updateMenuState();
+}
+
+void MainWindow::scheduleSave(ComparePage *page)
+{
+    if (!page || !m_saveTimer)
+        return;
+    m_pendingSaves.insert(page);
+    m_saveTimer->start();
+}
+
+void MainWindow::flushPage(ComparePage *page)
+{
+    if (!page)
+        return;
+    const QString id = m_pageSessionIds.value(page);
+    if (id.isEmpty())
+        return;
+    const SessionInfo *info = m_store.find(id);
+    if (!info)
+        return;
+
+    SessionInfo updated = *info;
+    updated.leftPath = page->leftPath();
+    updated.rightPath = page->rightPath();
+    updated.options = page->sessionOptions();
+    updated.viewState = page->viewState();
+    m_store.update(updated);
+}
+
+void MainWindow::flushPendingSaves()
+{
+    const QSet<ComparePage *> pending = m_pendingSaves;
+    m_pendingSaves.clear();
+    for (ComparePage *page : pending) {
+        if (m_tabs->indexOf(page) >= 0)
+            flushPage(page);
+        else
+            m_pageSessionIds.remove(page);
+    }
+    refreshHomeSessions();
+}
+
+void MainWindow::forgetPagesOfSession(const QString &id)
+{
+    for (auto it = m_pageSessionIds.begin(); it != m_pageSessionIds.end();) {
+        if (it.value() == id) {
+            m_pendingSaves.remove(it.key());
+            it = m_pageSessionIds.erase(it);
+        } else {
+            ++it;
+        }
+    }
 }
 
 void MainWindow::removePageMapping(ComparePage *page)
@@ -380,15 +479,15 @@ void MainWindow::closeTab(int index)
 
     QWidget *widget = m_tabs->widget(index);
     m_tabs->removeTab(index);
-    if (auto *page = qobject_cast<ComparePage *>(widget))
+    if (auto *page = qobject_cast<ComparePage *>(widget)) {
+        m_pendingSaves.remove(page);
+        flushPage(page);
+        m_pageSessionIds.remove(page);
         removePageMapping(page);
+    }
     widget->deleteLater();
 
-    if (m_tabs->count() == 0)
-        m_stack->setCurrentWidget(m_home);
-
-    updateWindowTitle();
-    updateMenuState();
+    goHome();
 }
 
 void MainWindow::closeAllSessions()
@@ -396,8 +495,12 @@ void MainWindow::closeAllSessions()
     for (int i = m_tabs->count() - 1; i >= 0; --i) {
         QWidget *widget = m_tabs->widget(i);
         m_tabs->removeTab(i);
-        if (auto *page = qobject_cast<ComparePage *>(widget))
+        if (auto *page = qobject_cast<ComparePage *>(widget)) {
+            m_pendingSaves.remove(page);
+            flushPage(page);
+            m_pageSessionIds.remove(page);
             removePageMapping(page);
+        }
         widget->deleteLater();
     }
     goHome();
@@ -446,11 +549,16 @@ void MainWindow::updateMenuState()
 
 void MainWindow::closeEvent(QCloseEvent *event)
 {
+    if (m_saveTimer)
+        m_saveTimer->stop();
+    m_pendingSaves.clear();
+    for (int i = 0; i < m_tabs->count(); ++i)
+        flushPage(qobject_cast<ComparePage *>(m_tabs->widget(i)));
+
     QSettings settings;
     settings.beginGroup(QStringLiteral("window"));
     settings.setValue(QStringLiteral("geometry"), saveGeometry());
     settings.endGroup();
     settings.sync();
-    m_store.save();
     event->accept();
 }

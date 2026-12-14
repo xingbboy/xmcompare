@@ -38,6 +38,11 @@ public:
     void refreshCompare() override;
     void copySelection() override;
 
+    QJsonObject sessionOptions() const override;
+    void applySessionOptions(const QJsonObject &options) override;
+    QJsonObject viewState() const override;
+    void applyViewState(const QJsonObject &state) override;
+
 private:
     enum class StatusFilter {
         All,
@@ -76,10 +81,18 @@ private:
     void navigateSide(bool leftSide, const QString &path);
     void updateStatusBars();
     void updateFilterState();
+    void updateStatusActions();
+    void updateContentActions();
     void showRulesDialog();
     void selectByStatus(EntryStatus status, bool includeOrphans);
+    void selectFilteredResults();
     void openSelectedEntry(bool revealInFolder, bool showProperties);
     void copySelectionToOtherSide();
+    void deleteSelection();
+
+    QStringList selectedPaths(QTreeView *tree) const;
+    void restoreSelection(const QStringList &leftPaths, const QStringList &rightPaths);
+    void setContentMode(bool compareContents);
 
     const FolderNode *nodeForIndex(const QModelIndex &index) const;
     bool nodeMatchesStatus(const FolderNode *node) const;
@@ -104,12 +117,16 @@ private:
     QAction *m_olderAction = nullptr;
     QAction *m_filterAction = nullptr;
     QAction *m_rulesAction = nullptr;
+    QAction *m_contentAction = nullptr;
     QAction *m_copyAction = nullptr;
+    QAction *m_deleteAction = nullptr;
     QAction *m_expandAction = nullptr;
     QAction *m_collapseAction = nullptr;
     QAction *m_selectAction = nullptr;
     QAction *m_fileAction = nullptr;
     QAction *m_refreshAction = nullptr;
+    QAction *m_fastContentAction = nullptr;
+    QAction *m_byteContentAction = nullptr;
 
     QComboBox *m_filterEdit = nullptr;
     QAction *m_applyFilterAction = nullptr;

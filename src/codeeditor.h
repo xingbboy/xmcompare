@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QHash>
 #include <QPlainTextEdit>
 #include <QSet>
 #include <QVector>
@@ -10,6 +11,11 @@ class CodeEditor : public QPlainTextEdit {
     Q_OBJECT
 
 public:
+    struct InlineSpan {
+        int start = 0;
+        int length = 0;
+    };
+
     explicit CodeEditor(QWidget *parent = nullptr);
 
     int lineNumberAreaWidth() const;
@@ -18,8 +24,11 @@ public:
     void setLineNumberMap(const QVector<int> &lineNumbers);
     int lineNumberForBlock(int blockNumber) const;
     int blockForLineNumber(int lineNumber) const;
+    qreal blockTop(int blockNumber) const;
 
-    void setDiffHighlights(const QSet<int> &changedBlocks, const QSet<int> &minorBlocks);
+    void setDiffHighlights(const QSet<int> &changedBlocks, const QSet<int> &minorBlocks,
+                           const QHash<int, QVector<InlineSpan>> &changedSpans = {},
+                           const QHash<int, QVector<InlineSpan>> &minorSpans = {});
     void clearDiffHighlights();
 
     void setMonoFontFamily(const QString &family);

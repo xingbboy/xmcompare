@@ -32,11 +32,18 @@ enum class DiffRowType {
     RightOnly
 };
 
+struct DiffSpan {
+    int start = 0;
+    int length = 0;
+};
+
 struct DiffRow {
     DiffRowType type = DiffRowType::Equal;
     int leftLine = -1;
     int rightLine = -1;
     bool minor = false;
+    QVector<DiffSpan> leftSpans;
+    QVector<DiffSpan> rightSpans;
 };
 
 struct DiffSection {

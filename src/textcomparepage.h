@@ -8,6 +8,7 @@
 #include <QVector>
 
 class QAction;
+class QActionGroup;
 class QLabel;
 class QTimer;
 class QToolBar;
@@ -35,6 +36,11 @@ public:
     bool supportsFind() const override { return true; }
     void findText() override;
 
+    QJsonObject sessionOptions() const override;
+    void applySessionOptions(const QJsonObject &options) override;
+    QJsonObject viewState() const override;
+    void applyViewState(const QJsonObject &state) override;
+
 private:
     enum class ViewMode {
         All,
@@ -57,7 +63,12 @@ private:
     void updateStatusBar();
     void updateCursorPosition();
     void updateViewActions();
+    void updateEncodingActions();
     void updateEditorPlaceholders();
+
+    void startChunkedFill();
+    void fillChunk();
+    void cancelChunkedFill();
 
     void syncScroll(int value, bool fromLeft);
     void goToSection(int delta);
@@ -67,7 +78,10 @@ private:
     void setEditorFontSize(int pointSize);
     void toggleEditing(bool enabled);
     void scrollEditorToLine(CodeEditor *editor, int lineNumber);
+    void scrollEditorToBlock(CodeEditor *editor, int blockNumber);
     void setActiveSide(bool leftSide);
+    static QString viewModeKey(ViewMode mode);
+    static ViewMode viewModeFromKey(const QString &key, ViewMode fallback);
 
     TextFileData currentFile(bool leftSide) const;
     QString currentText(bool leftSide) const;
@@ -102,6 +116,8 @@ private:
     QAction *m_partialAction = nullptr;
     QAction *m_swapAction = nullptr;
     QAction *m_reloadAction = nullptr;
+    QActionGroup *m_leftEncodingGroup = nullptr;
+    QActionGroup *m_rightEncodingGroup = nullptr;
 
     QSplitter *m_splitter = nullptr;
     PathBar *m_leftPathBar = nullptr;
@@ -117,10 +133,18 @@ private:
     QLabel *m_insertedLabel = nullptr;
     QLabel *m_deletedLabel = nullptr;
     QLabel *m_minorLabel = nullptr;
+    QLabel *m_eolLabel = nullptr;
     QLabel *m_positionLabel = nullptr;
     QLabel *m_loadTimeLabel = nullptr;
 
     QTimer *m_editTimer = nullptr;
+    QTimer *m_fillTimer = nullptr;
+    QStringList m_fillLeftLines;
+    QStringList m_fillRightLines;
+    int m_fillIndex = 0;
+    int m_editorFontSize = 10;
+    int m_pendingScrollLeft = -1;
+    int m_pendingScrollRight = -1;
 
     ViewMode m_viewMode = ViewMode::All;
     int m_currentSection = -1;

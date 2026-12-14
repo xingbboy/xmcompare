@@ -5,6 +5,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QPair>
 #include <QStringConverter>
 
 #include <algorithm>
@@ -93,6 +94,17 @@ QString decodeBytes(const QByteArray &raw, const QString &encodingOverride, QStr
                 *encodingName = QStringLiteral("UTF-8");
                 return text;
             }
+        } else if (overrideName == QLatin1String("UTF-16")) {
+            const bool bigEndian = raw.startsWith("\xFE\xFF");
+            QStringDecoder decoder(bigEndian ? QStringDecoder::Utf16BE : QStringDecoder::Utf16LE);
+            QByteArray data = raw;
+            if (data.startsWith("\xFF\xFE") || data.startsWith("\xFE\xFF"))
+                data.remove(0, 2);
+            QString text = decodeWithDecoder(decoder, data, &ok);
+            if (ok) {
+                *encodingName = QStringLiteral("UTF-16");
+                return text;
+            }
         } else if (overrideName == QLatin1String("UTF-16 LE")
                    || overrideName == QLatin1String("UTF-16 BE")) {
             QStringDecoder decoder(overrideName.endsWith(QLatin1String("BE"))
@@ -178,6 +190,98 @@ void appendEqualRow(QVector<DiffRow> *rows, int leftLine, int rightLine, bool mi
     rows->append(row);
 }
 
+void appendSpan(QVector<DiffSpan> *spans, int start, int length)
+{
+    if (length <= 0)
+        return;
+    if (!spans->isEmpty()) {
+        DiffSpan &last = (*spans)[spans->size() - 1];
+        if (last.start + last.length == start) {
+            last.length += length;
+            return;
+        }
+    }
+    DiffSpan span;
+    span.start = start;
+    span.length = length;
+    spans->append(span);
+}
+
+// 计算一行内部的字符级差异片段，供界面做行内高亮。
+void computeInlineSpans(const QString &left, const QString &right, QVector<DiffSpan> *leftSpans,
+                        QVector<DiffSpan> *rightSpans)
+{
+    const int leftSize = left.size();
+    const int rightSize = right.size();
+    if (leftSize == 0 && rightSize == 0)
+        return;
+    if (leftSize == 0 || rightSize == 0) {
+        appendSpan(leftSpans, 0, leftSize);
+        appendSpan(rightSpans, 0, rightSize);
+        return;
+    }
+
+    int prefix = 0;
+    while (prefix < leftSize && prefix < rightSize && left.at(prefix) == right.at(prefix))
+        ++prefix;
+
+    int suffix = 0;
+    while (suffix < leftSize - prefix && suffix < rightSize - prefix
+           && left.at(leftSize - 1 - suffix) == right.at(rightSize - 1 - suffix)) {
+        ++suffix;
+    }
+
+    const int leftMiddle = leftSize - prefix - suffix;
+    const int rightMiddle = rightSize - prefix - suffix;
+    if (leftMiddle <= 0 && rightMiddle <= 0)
+        return;
+    if (leftMiddle <= 0) {
+        appendSpan(rightSpans, prefix, rightMiddle);
+        return;
+    }
+    if (rightMiddle <= 0) {
+        appendSpan(leftSpans, prefix, leftMiddle);
+        return;
+    }
+
+    constexpr qint64 kMaxCells = 250000;
+    if (static_cast<qint64>(leftMiddle) * rightMiddle > kMaxCells) {
+        appendSpan(leftSpans, prefix, leftMiddle);
+        appendSpan(rightSpans, prefix, rightMiddle);
+        return;
+    }
+
+    const int cols = rightMiddle + 1;
+    std::vector<int> table(static_cast<size_t>(leftMiddle + 1) * cols, 0);
+    auto at = [cols](int i, int j) { return static_cast<size_t>(i) * cols + j; };
+
+    for (int i = leftMiddle - 1; i >= 0; --i) {
+        for (int j = rightMiddle - 1; j >= 0; --j) {
+            if (left.at(prefix + i) == right.at(prefix + j))
+                table[at(i, j)] = table[at(i + 1, j + 1)] + 1;
+            else
+                table[at(i, j)] = qMax(table[at(i + 1, j)], table[at(i, j + 1)]);
+        }
+    }
+
+    int i = 0;
+    int j = 0;
+    while (i < leftMiddle || j < rightMiddle) {
+        if (i < leftMiddle && j < rightMiddle
+            && left.at(prefix + i) == right.at(prefix + j)) {
+            ++i;
+            ++j;
+        } else if (j < rightMiddle
+                   && (i >= leftMiddle || table[at(i, j + 1)] >= table[at(i + 1, j)])) {
+            appendSpan(rightSpans, prefix + j, 1);
+            ++j;
+        } else {
+            appendSpan(leftSpans, prefix + i, 1);
+            ++i;
+        }
+    }
+}
+
 void appendChangeRun(QVector<DiffRow> *rows, const QVector<int> &deleted, const QVector<int> &inserted)
 {
     const int paired = qMin(deleted.size(), inserted.size());
@@ -200,6 +304,108 @@ void appendChangeRun(QVector<DiffRow> *rows, const QVector<int> &deleted, const 
         row.rightLine = inserted.at(i);
         rows->append(row);
     }
+}
+
+int snapshotValue(const std::vector<int> &snapshot, int distance, int diagonal)
+{
+    const int index = diagonal + distance;
+    if (index < 0 || index >= static_cast<int>(snapshot.size()))
+        return 0;
+    return snapshot.at(index);
+}
+
+// 对较大的中间片段使用 Myers 差异算法（O((N+M)·D)），避免动态规划在小改动大文件上退化为全量改动。
+// 返回左右匹配行（相对中间片段的下标）；距离超过上限时返回 false。
+bool computeMyersMatches(const QStringList &leftLines, const QStringList &rightLines, int leftStart,
+                         int leftCount, int rightStart, int rightCount, int maxDistance,
+                         const TextCompareOptions &options, QVector<QPair<int, int>> *matches)
+{
+    const int leftSize = leftCount;
+    const int rightSize = rightCount;
+
+    auto equalAt = [&](int i, int j) {
+        bool minor = false;
+        return linesEqual(leftLines.at(leftStart + i), rightLines.at(rightStart + j), options,
+                          &minor);
+    };
+
+    const int limit = qMin(maxDistance, leftSize + rightSize);
+    std::vector<int> front(static_cast<size_t>(2 * limit + 3), 0);
+    const int offset = limit + 1;
+    std::vector<std::vector<int>> snapshots;
+    snapshots.reserve(static_cast<size_t>(limit + 1));
+
+    int foundDistance = -1;
+    for (int distance = 0; distance <= limit; ++distance) {
+        for (int diagonal = -distance; diagonal <= distance; diagonal += 2) {
+            int x = 0;
+            if (diagonal == -distance
+                || (diagonal != distance
+                    && front[offset + diagonal - 1] < front[offset + diagonal + 1])) {
+                x = front[offset + diagonal + 1];
+            } else {
+                x = front[offset + diagonal - 1] + 1;
+            }
+            int y = x - diagonal;
+            while (x < leftSize && y < rightSize && equalAt(x, y)) {
+                ++x;
+                ++y;
+            }
+            front[offset + diagonal] = x;
+            if (x >= leftSize && y >= rightSize) {
+                foundDistance = distance;
+                break;
+            }
+        }
+
+        std::vector<int> snapshot(static_cast<size_t>(2 * distance + 1), 0);
+        for (int diagonal = -distance; diagonal <= distance; ++diagonal)
+            snapshot[diagonal + distance] = front[offset + diagonal];
+        snapshots.push_back(std::move(snapshot));
+
+        if (foundDistance >= 0)
+            break;
+    }
+
+    if (foundDistance < 0)
+        return false;
+
+    QVector<QPair<int, int>> reversed;
+    int x = leftSize;
+    int y = rightSize;
+    for (int distance = foundDistance; distance > 0; --distance) {
+        const std::vector<int> &previous = snapshots[static_cast<size_t>(distance - 1)];
+        const int diagonal = x - y;
+        int previousDiagonal = 0;
+        if (diagonal == -distance
+            || (diagonal != distance
+                && snapshotValue(previous, distance - 1, diagonal - 1)
+                    < snapshotValue(previous, distance - 1, diagonal + 1))) {
+            previousDiagonal = diagonal + 1;
+        } else {
+            previousDiagonal = diagonal - 1;
+        }
+        const int previousX = snapshotValue(previous, distance - 1, previousDiagonal);
+        const int previousY = previousX - previousDiagonal;
+        while (x > previousX && y > previousY) {
+            reversed.append(qMakePair(x - 1, y - 1));
+            --x;
+            --y;
+        }
+        x = previousX;
+        y = previousY;
+    }
+    while (x > 0 && y > 0) {
+        reversed.append(qMakePair(x - 1, y - 1));
+        --x;
+        --y;
+    }
+
+    std::reverse(reversed.begin(), reversed.end());
+    matches->reserve(reversed.size());
+    for (const QPair<int, int> &pair : reversed)
+        matches->append(pair);
+    return true;
 }
 
 } // namespace
@@ -369,25 +575,74 @@ DiffResult TextCompareEngine::compare(const TextFileData &left, const TextFileDa
             }
             flushRun();
         } else {
-            const int paired = qMin(leftMiddleCount, rightMiddleCount);
-            for (int index = 0; index < paired; ++index) {
-                DiffRow row;
-                row.type = DiffRowType::Change;
-                row.leftLine = prefix + index + 1;
-                row.rightLine = prefix + index + 1;
-                result.rows.append(row);
-            }
-            for (int index = paired; index < leftMiddleCount; ++index) {
-                DiffRow row;
-                row.type = DiffRowType::LeftOnly;
-                row.leftLine = prefix + index + 1;
-                result.rows.append(row);
-            }
-            for (int index = paired; index < rightMiddleCount; ++index) {
-                DiffRow row;
-                row.type = DiffRowType::RightOnly;
-                row.rightLine = prefix + index + 1;
-                result.rows.append(row);
+            QVector<QPair<int, int>> matches;
+            const bool matched = computeMyersMatches(leftLines, rightLines, prefix,
+                                                     leftMiddleCount, prefix, rightMiddleCount,
+                                                     2000, options, &matches);
+            if (matched) {
+                QVector<int> deletedRun;
+                QVector<int> insertedRun;
+                auto flushMiddle = [&]() {
+                    if (deletedRun.isEmpty() && insertedRun.isEmpty())
+                        return;
+                    appendChangeRun(&result.rows, deletedRun, insertedRun);
+                    deletedRun.clear();
+                    insertedRun.clear();
+                };
+
+                int leftIndex = 0;
+                int rightIndex = 0;
+                for (const QPair<int, int> &match : matches) {
+                    while (leftIndex < match.first) {
+                        deletedRun.append(prefix + leftIndex + 1);
+                        ++leftIndex;
+                    }
+                    while (rightIndex < match.second) {
+                        insertedRun.append(prefix + rightIndex + 1);
+                        ++rightIndex;
+                    }
+                    flushMiddle();
+
+                    bool minor = false;
+                    linesEqual(leftLines.at(prefix + leftIndex), rightLines.at(prefix + rightIndex),
+                               options, &minor);
+                    appendEqualRow(&result.rows, prefix + leftIndex + 1, prefix + rightIndex + 1,
+                                   minor && options.showMinor);
+                    if (minor && options.showMinor)
+                        ++result.minorLines;
+                    ++leftIndex;
+                    ++rightIndex;
+                }
+                while (leftIndex < leftMiddleCount) {
+                    deletedRun.append(prefix + leftIndex + 1);
+                    ++leftIndex;
+                }
+                while (rightIndex < rightMiddleCount) {
+                    insertedRun.append(prefix + rightIndex + 1);
+                    ++rightIndex;
+                }
+                flushMiddle();
+            } else {
+                const int paired = qMin(leftMiddleCount, rightMiddleCount);
+                for (int index = 0; index < paired; ++index) {
+                    DiffRow row;
+                    row.type = DiffRowType::Change;
+                    row.leftLine = prefix + index + 1;
+                    row.rightLine = prefix + index + 1;
+                    result.rows.append(row);
+                }
+                for (int index = paired; index < leftMiddleCount; ++index) {
+                    DiffRow row;
+                    row.type = DiffRowType::LeftOnly;
+                    row.leftLine = prefix + index + 1;
+                    result.rows.append(row);
+                }
+                for (int index = paired; index < rightMiddleCount; ++index) {
+                    DiffRow row;
+                    row.type = DiffRowType::RightOnly;
+                    row.rightLine = prefix + index + 1;
+                    result.rows.append(row);
+                }
             }
         }
     }
@@ -415,6 +670,17 @@ DiffResult TextCompareEngine::compare(const TextFileData &left, const TextFileDa
                     row.minor = true;
             }
         }
+    }
+
+    for (DiffRow &row : result.rows) {
+        const bool interesting = row.type == DiffRowType::Change
+            || (row.type == DiffRowType::Equal && row.minor && options.showMinor);
+        if (!interesting || row.leftLine <= 0 || row.rightLine <= 0)
+            continue;
+        if (row.leftLine > leftLines.size() || row.rightLine > rightLines.size())
+            continue;
+        computeInlineSpans(leftLines.at(row.leftLine - 1), rightLines.at(row.rightLine - 1),
+                           &row.leftSpans, &row.rightSpans);
     }
 
     result.minorLines = 0;

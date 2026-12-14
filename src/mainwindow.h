@@ -4,10 +4,12 @@
 
 #include <QHash>
 #include <QMainWindow>
+#include <QSet>
 
 class QAction;
 class QStackedWidget;
 class QTabWidget;
+class QTimer;
 class HomePage;
 class ComparePage;
 
@@ -29,8 +31,12 @@ private:
 
     ComparePage *addComparePage(ComparePage *page, bool activate);
     ComparePage *currentComparePage() const;
+    void openSessionInternal(SessionType type, const QString &left, const QString &right,
+                             const SessionInfo *record);
+    void applySessionRecord(ComparePage *page, const SessionInfo &info);
     void openSessionById(const QString &id);
     void newSession(SessionType type);
+    QString pickPath(SessionType type, bool leftSide, const QString &start);
     void goHome();
     void closeTab(int index);
     void closeAllSessions();
@@ -39,13 +45,20 @@ private:
     void updateWindowTitle();
     void updateMenuState();
     void removePageMapping(ComparePage *page);
-    void startBrowse(ComparePage *page);
+
+    void scheduleSave(ComparePage *page);
+    void flushPage(ComparePage *page);
+    void flushPendingSaves();
+    void forgetPagesOfSession(const QString &id);
 
     QStackedWidget *m_stack = nullptr;
     QTabWidget *m_tabs = nullptr;
     HomePage *m_home = nullptr;
     SessionStore m_store;
     QHash<QString, ComparePage *> m_openPages;
+    QHash<ComparePage *, QString> m_pageSessionIds;
+    QSet<ComparePage *> m_pendingSaves;
+    QTimer *m_saveTimer = nullptr;
 
     QAction *m_closeAction = nullptr;
     QAction *m_closeAllAction = nullptr;

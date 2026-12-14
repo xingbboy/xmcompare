@@ -22,6 +22,8 @@
 #include <QHeaderView>
 #include <QItemSelection>
 #include <QItemSelectionModel>
+#include <QJsonArray>
+#include <QJsonObject>
 #include <QKeySequence>
 #include <QLabel>
 #include <QLineEdit>
@@ -53,6 +55,7 @@ constexpr int kNodeRole = Qt::UserRole + 1;
 constexpr int kStatusColorRole = Qt::UserRole + 2;
 constexpr int kExistsRole = Qt::UserRole + 3;
 constexpr int kIsDirRole = Qt::UserRole + 4;
+constexpr int kPathRole = Qt::UserRole + 5;
 
 class FolderNameDelegate : public QStyledItemDelegate {
 public:
@@ -311,29 +314,57 @@ void FolderComparePage::createToolbar()
 
     m_toolBar->addSeparator();
     m_rulesAction = makeAction(IconKind::Rules, QStringLiteral("规则"), QStringLiteral("比较规则"));
+    m_contentAction = makeAction(IconKind::Binary, QStringLiteral("内容"),
+                                 QStringLiteral("内容比较方式"));
     m_copyAction = makeAction(IconKind::Copy, QStringLiteral("复制"), QStringLiteral("复制到另一侧"));
+    m_deleteAction = makeAction(IconKind::Trash, QStringLiteral("删除"),
+                                QStringLiteral("删除所选条目"));
     m_expandAction = makeAction(IconKind::Expand, QStringLiteral("展开"), QStringLiteral("展开全部"));
     m_collapseAction = makeAction(IconKind::Collapse, QStringLiteral("折叠"), QStringLiteral("折叠全部"));
     m_selectAction = makeAction(IconKind::Select, QStringLiteral("选择"), QStringLiteral("批量选择"));
     m_fileAction = makeAction(IconKind::File, QStringLiteral("文件"), QStringLiteral("文件操作"));
     m_refreshAction = makeAction(IconKind::Refresh, QStringLiteral("刷新"), QStringLiteral("重新比较"));
     m_refreshAction->setShortcut(QKeySequence::Refresh);
+    m_deleteAction->setShortcut(QKeySequence::Delete);
+    m_deleteAction->setShortcutContext(Qt::WidgetWithChildrenShortcut);
+    addAction(m_deleteAction);
+
+    auto *contentMenu = new QMenu(this);
+    auto *contentGroup = new QActionGroup(this);
+    contentGroup->setExclusive(true);
+    m_fastContentAction = contentMenu->addAction(QStringLiteral("快速比较（大小 + 时间戳）"));
+    m_byteContentAction = contentMenu->addAction(QStringLiteral("逐字节比较内容"));
+    for (QAction *action : {m_fastContentAction, m_byteContentAction}) {
+        action->setCheckable(true);
+        contentGroup->addAction(action);
+    }
+    connect(m_fastContentAction, &QAction::triggered, this, [this]() { setContentMode(false); });
+    connect(m_byteContentAction, &QAction::triggered, this, [this]() { setContentMode(true); });
+    m_contentAction->setMenu(contentMenu);
 
     connect(m_rulesAction, &QAction::triggered, this, &FolderComparePage::showRulesDialog);
     connect(m_copyAction, &QAction::triggered, this, &FolderComparePage::copySelectionToOtherSide);
+    connect(m_deleteAction, &QAction::triggered, this, &FolderComparePage::deleteSelection);
     connect(m_expandAction, &QAction::triggered, this, &FolderComparePage::expandAllTrees);
     connect(m_collapseAction, &QAction::triggered, this, &FolderComparePage::collapseAllTrees);
     connect(m_refreshAction, &QAction::triggered, this, &FolderComparePage::refreshCompare);
 
     auto *selectMenu = new QMenu(this);
     selectMenu->addAction(QStringLiteral("全选"), this, [this]() {
+        m_syncingSelection = true;
         m_leftTree->selectAll();
         m_rightTree->selectAll();
+        m_syncingSelection = false;
     });
     selectMenu->addAction(QStringLiteral("全不选"), this, [this]() {
+        m_syncingSelection = true;
         m_leftTree->clearSelection();
         m_rightTree->clearSelection();
+        m_syncingSelection = false;
     });
+    selectMenu->addSeparator();
+    selectMenu->addAction(QStringLiteral("选择过滤结果"), this,
+                          [this]() { selectFilteredResults(); });
     selectMenu->addSeparator();
     selectMenu->addAction(QStringLiteral("选择差异"), this,
                           [this]() { selectByStatus(EntryStatus::Different, true); });
@@ -350,6 +381,8 @@ void FolderComparePage::createToolbar()
                         [this]() { openSelectedEntry(false, false); });
     fileMenu->addAction(QStringLiteral("打开所在文件夹"), this,
                         [this]() { openSelectedEntry(true, false); });
+    fileMenu->addSeparator();
+    fileMenu->addAction(QStringLiteral("删除所选…"), this, [this]() { deleteSelection(); });
     fileMenu->addSeparator();
     fileMenu->addAction(QStringLiteral("属性"), this,
                         [this]() { openSelectedEntry(false, true); });
@@ -415,8 +448,10 @@ void FolderComparePage::createToolbar()
     };
     enableInstantPopup(m_selectAction);
     enableInstantPopup(m_fileAction);
+    enableInstantPopup(m_contentAction);
 
     updateFilterState();
+    updateContentActions();
 }
 
 QWidget *FolderComparePage::createSidePanel(bool leftSide)
@@ -587,6 +622,8 @@ QTreeView *FolderComparePage::createTreeView(bool leftSide)
         menu.addAction(QStringLiteral("打开所在文件夹"), this,
                        [this]() { openSelectedEntry(true, false); });
         menu.addSeparator();
+        menu.addAction(QStringLiteral("删除所选…"), this, [this]() { deleteSelection(); });
+        menu.addSeparator();
         menu.addAction(QStringLiteral("刷新"), this, [this]() { refreshCompare(); });
         menu.exec(tree->viewport()->mapToGlobal(pos));
     });
@@ -637,6 +674,10 @@ void FolderComparePage::rebuildModels()
 {
     if (!m_leftModel || !m_rightModel)
         return;
+
+    // 过滤条件变化或刷新后，尽量保留原有选中项。
+    const QStringList previousLeftSelection = selectedPaths(m_leftTree);
+    const QStringList previousRightSelection = selectedPaths(m_rightTree);
 
     m_rebuilding = true;
     m_syncingSelection = true;
@@ -734,7 +775,9 @@ void FolderComparePage::rebuildModels()
     applyExpansion();
 
     m_syncingSelection = false;
+    restoreSelection(previousLeftSelection, previousRightSelection);
     m_rebuilding = false;
+    emit stateChanged();
 }
 
 QList<QStandardItem *> FolderComparePage::makeRow(const FolderNode *node, bool leftSide) const
@@ -808,6 +851,10 @@ void FolderComparePage::populateSide(QStandardItem *parentLeft, QStandardItem *p
         m_leftIndexByPath.insert(path, leftRow.at(0)->index());
         m_rightIndexByPath.insert(path, rightRow.at(0)->index());
         m_nodeByPath.insert(path, node);
+        for (QStandardItem *item : leftRow)
+            item->setData(path, kPathRole);
+        for (QStandardItem *item : rightRow)
+            item->setData(path, kPathRole);
     }
 
     for (const auto &child : node->children) {
@@ -832,6 +879,7 @@ void FolderComparePage::syncExpansion(const QModelIndex &sourceIndex, bool expan
         m_expandedPaths.insert(path);
     else
         m_expandedPaths.remove(path);
+    emit stateChanged();
 
     const bool fromLeft = sourceIndex.model() == m_leftModel;
     const QModelIndex otherIndex = indexByPath(path, !fromLeft);
@@ -872,6 +920,7 @@ void FolderComparePage::syncScroll(int value, bool fromLeft)
     if (other)
         other->verticalScrollBar()->setValue(value);
     m_syncingScroll = false;
+    emit stateChanged();
 }
 
 void FolderComparePage::applyExpansion()
@@ -903,6 +952,7 @@ void FolderComparePage::expandAllTrees()
         if (!it.value()->children.empty())
             m_expandedPaths.insert(it.key());
     }
+    emit stateChanged();
 }
 
 void FolderComparePage::collapseAllTrees()
@@ -912,6 +962,7 @@ void FolderComparePage::collapseAllTrees()
     m_rightTree->collapseAll();
     m_syncingExpansion = false;
     m_expandedPaths.clear();
+    emit stateChanged();
 }
 
 void FolderComparePage::navigateSide(bool leftSide, const QString &path)
@@ -978,6 +1029,8 @@ void FolderComparePage::updateStatusBars()
         m_leftCountLabel->setToolTip(tip);
         m_rightCountLabel->setToolTip(tip);
     }
+
+    emit stateChanged();
 }
 
 void FolderComparePage::updateFilterState()
@@ -988,6 +1041,132 @@ void FolderComparePage::updateFilterState()
         m_applyFilterAction->setChecked(m_filterEnabled);
     if (m_clearFilterAction)
         m_clearFilterAction->setChecked(!m_filterEnabled);
+}
+
+void FolderComparePage::updateStatusActions()
+{
+    if (!m_allAction)
+        return;
+    const QSignalBlocker blockerAll(m_allAction);
+    const QSignalBlocker blockerDiff(m_diffAction);
+    const QSignalBlocker blockerSame(m_sameAction);
+    const QSignalBlocker blockerNewer(m_newerAction);
+    const QSignalBlocker blockerOlder(m_olderAction);
+
+    m_allAction->setChecked(m_statusFilter == StatusFilter::All);
+    m_diffAction->setChecked(m_statusFilter == StatusFilter::Different);
+    m_sameAction->setChecked(m_statusFilter == StatusFilter::Same);
+    m_newerAction->setChecked(m_statusFilter == StatusFilter::Newer);
+    m_olderAction->setChecked(m_statusFilter == StatusFilter::Older);
+}
+
+void FolderComparePage::updateContentActions()
+{
+    if (m_fastContentAction)
+        m_fastContentAction->setChecked(!m_options.compareContents);
+    if (m_byteContentAction)
+        m_byteContentAction->setChecked(m_options.compareContents);
+    if (m_contentAction) {
+        m_contentAction->setToolTip(m_options.compareContents
+                                        ? QStringLiteral("当前：逐字节比较内容")
+                                        : QStringLiteral("当前：按大小与时间戳快速比较"));
+    }
+}
+
+void FolderComparePage::setContentMode(bool compareContents)
+{
+    if (m_options.compareContents == compareContents) {
+        updateContentActions();
+        return;
+    }
+    m_options.compareContents = compareContents;
+    updateContentActions();
+    runCompare(false);
+}
+
+QStringList FolderComparePage::selectedPaths(QTreeView *tree) const
+{
+    QStringList paths;
+    if (!tree || !tree->selectionModel())
+        return paths;
+
+    const QModelIndexList rows = tree->selectionModel()->selectedRows(0);
+    for (const QModelIndex &index : rows) {
+        QString path = index.data(kPathRole).toString();
+        if (path.isEmpty()) {
+            const FolderNode *node = nodeForIndex(index);
+            path = relativePathForNode(node);
+        }
+        if (!path.isEmpty() && !paths.contains(path))
+            paths.append(path);
+    }
+    return paths;
+}
+
+void FolderComparePage::restoreSelection(const QStringList &leftPaths,
+                                         const QStringList &rightPaths)
+{
+    auto applySide = [this](QTreeView *tree, const QHash<QString, QModelIndex> &indexByPath,
+                            const QStringList &paths) {
+        if (!tree || paths.isEmpty())
+            return;
+        QItemSelection selection;
+        QModelIndex first;
+        for (const QString &path : paths) {
+            const QModelIndex index = indexByPath.value(path);
+            if (!index.isValid())
+                continue;
+            selection.select(index, index.sibling(index.row(), 2));
+            if (!first.isValid())
+                first = index;
+        }
+        if (selection.isEmpty())
+            return;
+
+        m_syncingSelection = true;
+        tree->selectionModel()->select(selection,
+                                       QItemSelectionModel::ClearAndSelect
+                                           | QItemSelectionModel::Rows);
+        if (first.isValid())
+            tree->selectionModel()->setCurrentIndex(first, QItemSelectionModel::NoUpdate);
+        m_syncingSelection = false;
+    };
+
+    applySide(m_leftTree, m_leftIndexByPath, leftPaths);
+    applySide(m_rightTree, m_rightIndexByPath, rightPaths);
+}
+
+void FolderComparePage::selectFilteredResults()
+{
+    if (!m_leftTree || !m_rightTree)
+        return;
+
+    QItemSelection leftSelection;
+    QItemSelection rightSelection;
+    QModelIndex firstLeft;
+
+    for (auto it = m_leftIndexByPath.constBegin(); it != m_leftIndexByPath.constEnd(); ++it) {
+        const QModelIndex leftIndex = it.value();
+        if (!leftIndex.isValid())
+            continue;
+        leftSelection.select(leftIndex, leftIndex.sibling(leftIndex.row(), 2));
+        if (!firstLeft.isValid())
+            firstLeft = leftIndex;
+
+        const QModelIndex rightIndex = m_rightIndexByPath.value(it.key());
+        if (rightIndex.isValid())
+            rightSelection.select(rightIndex, rightIndex.sibling(rightIndex.row(), 2));
+    }
+
+    m_syncingSelection = true;
+    m_leftTree->selectionModel()->select(
+        leftSelection, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+    m_rightTree->selectionModel()->select(
+        rightSelection, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+    if (firstLeft.isValid())
+        m_leftTree->selectionModel()->setCurrentIndex(firstLeft,
+                                                      QItemSelectionModel::NoUpdate);
+    m_syncingSelection = false;
 }
 
 bool FolderComparePage::filterNarrows() const
@@ -1100,6 +1279,118 @@ void FolderComparePage::copySelection()
     copySelectionToOtherSide();
 }
 
+QJsonObject FolderComparePage::sessionOptions() const
+{
+    QJsonObject options;
+    options.insert(QStringLiteral("compareTimestamps"), m_options.compareTimestamps);
+    options.insert(QStringLiteral("timestampToleranceSeconds"), m_options.timestampToleranceSeconds);
+    options.insert(QStringLiteral("includeHidden"), m_options.includeHidden);
+    options.insert(QStringLiteral("compareContents"), m_options.compareContents);
+    options.insert(QStringLiteral("statusFilter"), static_cast<int>(m_statusFilter));
+    options.insert(QStringLiteral("filterEnabled"), m_filterEnabled);
+    options.insert(QStringLiteral("filterPattern"), m_filterPattern);
+    return options;
+}
+
+void FolderComparePage::applySessionOptions(const QJsonObject &options)
+{
+    if (options.isEmpty())
+        return;
+
+    m_options.compareTimestamps =
+        options.value(QStringLiteral("compareTimestamps")).toBool(m_options.compareTimestamps);
+    m_options.timestampToleranceSeconds =
+        options.value(QStringLiteral("timestampToleranceSeconds"))
+            .toInt(m_options.timestampToleranceSeconds);
+    m_options.includeHidden =
+        options.value(QStringLiteral("includeHidden")).toBool(m_options.includeHidden);
+    m_options.compareContents =
+        options.value(QStringLiteral("compareContents")).toBool(m_options.compareContents);
+
+    const int status = options.value(QStringLiteral("statusFilter"))
+                           .toInt(static_cast<int>(m_statusFilter));
+    if (status >= static_cast<int>(StatusFilter::All)
+        && status <= static_cast<int>(StatusFilter::Older)) {
+        m_statusFilter = static_cast<StatusFilter>(status);
+    }
+
+    m_filterEnabled = options.value(QStringLiteral("filterEnabled")).toBool(false);
+    m_filterPattern = options.value(QStringLiteral("filterPattern")).toString();
+    if (m_filterEdit && !m_filterPattern.isEmpty())
+        m_filterEdit->setCurrentText(m_filterPattern);
+
+    updateStatusActions();
+    updateFilterState();
+    updateContentActions();
+    runCompare(true);
+}
+
+QJsonObject FolderComparePage::viewState() const
+{
+    QJsonObject state;
+    QStringList expandedPaths(m_expandedPaths.begin(), m_expandedPaths.end());
+    std::sort(expandedPaths.begin(), expandedPaths.end());
+    state.insert(QStringLiteral("expanded"), QJsonArray::fromStringList(expandedPaths));
+    state.insert(QStringLiteral("leftScroll"),
+                 m_leftTree ? m_leftTree->verticalScrollBar()->value() : 0);
+    state.insert(QStringLiteral("rightScroll"),
+                 m_rightTree ? m_rightTree->verticalScrollBar()->value() : 0);
+
+    QString current;
+    if (m_leftTree) {
+        const FolderNode *node = nodeForIndex(m_leftTree->currentIndex());
+        current = relativePathForNode(node);
+    }
+    state.insert(QStringLiteral("current"), current);
+    return state;
+}
+
+void FolderComparePage::applyViewState(const QJsonObject &state)
+{
+    if (state.isEmpty() || !m_leftTree || !m_rightTree)
+        return;
+
+    m_expandedPaths.clear();
+    const QJsonArray expanded = state.value(QStringLiteral("expanded")).toArray();
+    for (const QJsonValue &value : expanded) {
+        const QString path = value.toString();
+        if (!path.isEmpty())
+            m_expandedPaths.insert(path);
+    }
+    m_initialExpansionDone = true;
+
+    m_syncingExpansion = true;
+    m_leftTree->collapseAll();
+    m_rightTree->collapseAll();
+    m_syncingExpansion = false;
+    applyExpansion();
+
+    m_syncingScroll = true;
+    m_leftTree->verticalScrollBar()->setValue(
+        state.value(QStringLiteral("leftScroll")).toInt(0));
+    m_rightTree->verticalScrollBar()->setValue(
+        state.value(QStringLiteral("rightScroll")).toInt(0));
+    m_syncingScroll = false;
+
+    const QString current = state.value(QStringLiteral("current")).toString();
+    if (current.isEmpty())
+        return;
+
+    const QModelIndex leftIndex = indexByPath(current, true);
+    if (!leftIndex.isValid())
+        return;
+
+    m_syncingSelection = true;
+    m_leftTree->setCurrentIndex(leftIndex);
+    m_leftTree->scrollTo(leftIndex, QAbstractItemView::EnsureVisible);
+    const QModelIndex rightIndex = indexByPath(current, false);
+    if (rightIndex.isValid()) {
+        m_rightTree->setCurrentIndex(rightIndex);
+        m_rightTree->scrollTo(rightIndex, QAbstractItemView::EnsureVisible);
+    }
+    m_syncingSelection = false;
+}
+
 void FolderComparePage::showRulesDialog()
 {
     QDialog dialog(this);
@@ -1144,6 +1435,7 @@ void FolderComparePage::showRulesDialog()
     m_options.timestampToleranceSeconds = tolerance->value();
     m_options.includeHidden = hidden->isChecked();
     m_options.compareContents = contents->isChecked();
+    updateContentActions();
     refreshCompare();
 }
 
@@ -1236,18 +1528,10 @@ void FolderComparePage::openSelectedEntry(bool revealInFolder, bool showProperti
 void FolderComparePage::copySelectionToOtherSide()
 {
     QTreeView *sourceTree = m_leftActive ? m_leftTree : m_rightTree;
-    const QModelIndex index = sourceTree ? sourceTree->currentIndex() : QModelIndex();
-    const FolderNode *node = nodeForIndex(index);
-    if (!node) {
+    const QStringList paths = selectedPaths(sourceTree);
+    if (paths.isEmpty()) {
         QMessageBox::information(this, QStringLiteral("复制"),
-                                 QStringLiteral("请先选择要复制的文件或文件夹。"));
-        return;
-    }
-
-    const FolderEntry &sourceEntry = m_leftActive ? node->left : node->right;
-    if (!sourceEntry.exists) {
-        QMessageBox::information(this, QStringLiteral("复制"),
-                                 QStringLiteral("当前侧没有该条目，无法复制。"));
+                                 QStringLiteral("请先选择要复制的文件或文件夹（可多选）。"));
         return;
     }
 
@@ -1258,36 +1542,157 @@ void FolderComparePage::copySelectionToOtherSide()
         return;
     }
 
-    const QString relative = relativePathForNode(node);
-    if (relative.isEmpty())
-        return;
+    struct CopyJob {
+        QString source;
+        QString relative;
+        bool isDir = false;
+    };
+    QVector<CopyJob> jobs;
+    QStringList skipped;
+    for (const QString &relative : paths) {
+        const FolderNode *node = m_nodeByPath.value(relative);
+        if (!node)
+            continue;
+        const FolderEntry &entry = m_leftActive ? node->left : node->right;
+        if (!entry.exists) {
+            skipped.append(relative);
+            continue;
+        }
+        CopyJob job;
+        job.source = entry.path;
+        job.relative = relative;
+        job.isDir = entry.isDir;
+        jobs.append(job);
+    }
 
-    const QString targetPath = QDir(otherRoot).filePath(relative);
-    const QString sourceAbsolute = QFileInfo(sourceEntry.path).absoluteFilePath();
-    const QString targetAbsolute = QFileInfo(targetPath).absoluteFilePath();
-    if (sourceAbsolute == targetAbsolute
-        || (sourceEntry.isDir
-            && targetAbsolute.startsWith(sourceAbsolute + QLatin1Char('/')))) {
+    if (jobs.isEmpty()) {
         QMessageBox::information(this, QStringLiteral("复制"),
-                                 QStringLiteral("目标位置位于源文件夹内部，已取消复制。"));
+                                 QStringLiteral("所选条目在当前侧不存在，无法复制。"));
         return;
     }
 
-    if (QFileInfo::exists(targetPath)) {
-        const QMessageBox::StandardButton answer = QMessageBox::question(
-            this, QStringLiteral("复制"),
-            QStringLiteral("目标已存在：\n%1\n\n是否覆盖或合并？")
-                .arg(QDir::toNativeSeparators(targetPath)),
-            QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
-        if (answer != QMessageBox::Yes)
-            return;
+    const QString sideName = m_leftActive ? QStringLiteral("左侧") : QStringLiteral("右侧");
+    const QString otherName = m_leftActive ? QStringLiteral("右侧") : QStringLiteral("左侧");
+    QString question = QStringLiteral("将%1选中的 %2 项复制到%3？")
+                           .arg(sideName)
+                           .arg(jobs.size())
+                           .arg(otherName);
+    if (!skipped.isEmpty())
+        question += QStringLiteral("\n其中 %1 项在当前侧不存在，将跳过。").arg(skipped.size());
+    question += QStringLiteral("\n目标位置已存在的文件会被覆盖。");
+
+    if (QMessageBox::question(this, QStringLiteral("复制"), question,
+                              QMessageBox::Yes | QMessageBox::No, QMessageBox::No)
+        != QMessageBox::Yes) {
+        return;
     }
 
-    QString error;
-    if (!copyRecursively(sourceEntry.path, targetPath, &error)) {
-        QMessageBox::critical(this, QStringLiteral("复制失败"), error);
-        return;
+    int copied = 0;
+    QStringList failures;
+    for (const CopyJob &job : jobs) {
+        const QString targetPath = QDir(otherRoot).filePath(job.relative);
+        const QString sourceAbsolute = QFileInfo(job.source).absoluteFilePath();
+        const QString targetAbsolute = QFileInfo(targetPath).absoluteFilePath();
+        if (sourceAbsolute == targetAbsolute
+            || (job.isDir && targetAbsolute.startsWith(sourceAbsolute + QLatin1Char('/')))) {
+            failures.append(QStringLiteral("%1：目标位于源文件夹内部").arg(job.relative));
+            continue;
+        }
+
+        QString error;
+        if (copyRecursively(job.source, targetPath, &error))
+            ++copied;
+        else
+            failures.append(error.isEmpty() ? job.relative : error);
     }
 
     refreshCompare();
+
+    if (!failures.isEmpty()) {
+        QMessageBox::warning(this, QStringLiteral("复制完成"),
+                             QStringLiteral("已复制 %1 项，失败 %2 项：\n\n%3")
+                                 .arg(copied)
+                                 .arg(failures.size())
+                                 .arg(failures.mid(0, 12).join(QLatin1Char('\n'))));
+    }
+}
+
+void FolderComparePage::deleteSelection()
+{
+    QTreeView *tree = m_leftActive ? m_leftTree : m_rightTree;
+    const QStringList paths = selectedPaths(tree);
+    if (paths.isEmpty()) {
+        QMessageBox::information(this, QStringLiteral("删除"),
+                                 QStringLiteral("请先选择要删除的文件或文件夹（可多选）。"));
+        return;
+    }
+
+    const QString sideName = m_leftActive ? QStringLiteral("左侧") : QStringLiteral("右侧");
+    const QString root = m_leftActive ? m_leftPath : m_rightPath;
+    const QString cleanRoot = QDir(root).absolutePath();
+
+    QStringList targets;
+    for (const QString &relative : paths) {
+        const FolderNode *node = m_nodeByPath.value(relative);
+        if (!node)
+            continue;
+        const FolderEntry &entry = m_leftActive ? node->left : node->right;
+        if (!entry.exists)
+            continue;
+        const QString absolute = QFileInfo(entry.path).absoluteFilePath();
+        if (!cleanRoot.isEmpty()
+            && absolute != cleanRoot
+            && !absolute.startsWith(cleanRoot + QLatin1Char('/'))) {
+            continue;
+        }
+        targets.append(absolute);
+    }
+
+    if (targets.isEmpty()) {
+        QMessageBox::information(this, QStringLiteral("删除"),
+                                 QStringLiteral("所选条目在%1不存在。").arg(sideName));
+        return;
+    }
+
+    const QString detail = targets.size() <= 12
+        ? targets.mid(0, 12)
+              .join(QLatin1Char('\n'))
+        : QStringLiteral("%1\n…（共 %2 项）").arg(targets.mid(0, 12).join(QLatin1Char('\n')))
+              .arg(targets.size());
+
+    if (QMessageBox::warning(this, QStringLiteral("删除"),
+                             QStringLiteral("确定删除%1的 %2 项内容？\n\n%3\n\n删除后无法恢复。")
+                                 .arg(sideName)
+                                 .arg(targets.size())
+                                 .arg(detail),
+                             QMessageBox::Yes | QMessageBox::No, QMessageBox::No)
+        != QMessageBox::Yes) {
+        return;
+    }
+
+    int removed = 0;
+    QStringList failures;
+    for (const QString &path : targets) {
+        const QFileInfo info(path);
+        bool ok = false;
+        if (info.isDir() && !info.isSymbolicLink())
+            ok = QDir(path).removeRecursively();
+        else
+            ok = QFile::remove(path);
+
+        if (ok)
+            ++removed;
+        else
+            failures.append(QDir::toNativeSeparators(path));
+    }
+
+    refreshCompare();
+
+    if (!failures.isEmpty()) {
+        QMessageBox::warning(this, QStringLiteral("删除完成"),
+                             QStringLiteral("已删除 %1 项，失败 %2 项：\n\n%3")
+                                 .arg(removed)
+                                 .arg(failures.size())
+                                 .arg(failures.mid(0, 12).join(QLatin1Char('\n'))));
+    }
 }
