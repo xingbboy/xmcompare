@@ -6,6 +6,7 @@
 #include <QMainWindow>
 
 class QAction;
+class QStackedWidget;
 class QTabWidget;
 class HomePage;
 class ComparePage;
@@ -40,6 +41,7 @@ private:
     void removePageMapping(ComparePage *page);
     void startBrowse(ComparePage *page);
 
+    QStackedWidget *m_stack = nullptr;
     QTabWidget *m_tabs = nullptr;
     HomePage *m_home = nullptr;
     SessionStore m_store;

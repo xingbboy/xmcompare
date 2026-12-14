@@ -16,6 +16,7 @@
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QSettings>
+#include <QStackedWidget>
 #include <QTabBar>
 #include <QTabWidget>
 #include <QTimer>
@@ -51,21 +52,23 @@ MainWindow::MainWindow(QWidget *parent)
 
 void MainWindow::buildUi()
 {
-    m_tabs = new QTabWidget(this);
+    m_stack = new QStackedWidget(this);
+
+    m_tabs = new QTabWidget(m_stack);
     m_tabs->setDocumentMode(true);
     m_tabs->setTabsClosable(true);
     m_tabs->setMovable(false);
     m_tabs->setElideMode(Qt::ElideRight);
     m_tabs->setUsesScrollButtons(true);
     m_tabs->setIconSize(QSize(16, 16));
+    m_tabs->setTabBarAutoHide(true);
 
-    m_home = new HomePage(m_tabs);
-    const int homeIndex = m_tabs->addTab(m_home, makeIcon(IconKind::Home), QStringLiteral("主页"));
-    m_tabs->setTabToolTip(homeIndex, QStringLiteral("XmCompare 会话主页"));
-    m_tabs->tabBar()->setTabButton(homeIndex, QTabBar::RightSide, nullptr);
-    m_tabs->tabBar()->setTabButton(homeIndex, QTabBar::LeftSide, nullptr);
+    m_home = new HomePage(m_stack);
+    m_stack->addWidget(m_home);
+    m_stack->addWidget(m_tabs);
+    m_stack->setCurrentWidget(m_home);
 
-    setCentralWidget(m_tabs);
+    setCentralWidget(m_stack);
 
     connect(m_tabs, &QTabWidget::currentChanged, this, [this](int) {
         updateWindowTitle();
@@ -242,8 +245,6 @@ ComparePage *MainWindow::addComparePage(ComparePage *page, bool activate)
                                     .arg(sessionTypeName(page->sessionType()),
                                          QFileInfo(page->leftPath()).filePath(),
                                          QFileInfo(page->rightPath()).filePath()));
-    m_tabs->tabBar()->setTabButton(0, QTabBar::RightSide, nullptr);
-    m_tabs->tabBar()->setTabButton(0, QTabBar::LeftSide, nullptr);
 
     connect(page, &ComparePage::homeRequested, this, &MainWindow::goHome);
     connect(page, &ComparePage::pathsChanged, this,
@@ -251,8 +252,10 @@ ComparePage *MainWindow::addComparePage(ComparePage *page, bool activate)
                 handlePathsChanged(page, left, right);
             });
 
-    if (activate)
+    if (activate) {
         m_tabs->setCurrentIndex(index);
+        m_stack->setCurrentWidget(m_tabs);
+    }
 
     handlePathsChanged(page, page->leftPath(), page->rightPath());
     updateWindowTitle();
@@ -269,6 +272,7 @@ void MainWindow::openSession(SessionType type, const QString &left, const QStrin
         const QString key = SessionStore::sessionKey(type, leftPath, rightPath);
         if (ComparePage *existing = m_openPages.value(key, nullptr)) {
             m_tabs->setCurrentWidget(existing);
+            m_stack->setCurrentWidget(m_tabs);
             const SessionInfo info = m_store.touch(type, leftPath, rightPath);
             Q_UNUSED(info)
             m_store.save();
@@ -354,14 +358,16 @@ void MainWindow::removePageMapping(ComparePage *page)
 
 ComparePage *MainWindow::currentComparePage() const
 {
+    if (m_stack && m_stack->currentWidget() != m_tabs)
+        return nullptr;
     return qobject_cast<ComparePage *>(m_tabs->currentWidget());
 }
 
 void MainWindow::goHome()
 {
-    if (m_tabs->indexOf(m_home) < 0)
+    if (!m_stack || !m_home)
         return;
-    m_tabs->setCurrentWidget(m_home);
+    m_stack->setCurrentWidget(m_home);
     refreshHomeSessions();
     updateWindowTitle();
     updateMenuState();
@@ -369,7 +375,7 @@ void MainWindow::goHome()
 
 void MainWindow::closeTab(int index)
 {
-    if (index <= 0 || index >= m_tabs->count())
+    if (index < 0 || index >= m_tabs->count())
         return;
 
     QWidget *widget = m_tabs->widget(index);
@@ -378,13 +384,16 @@ void MainWindow::closeTab(int index)
         removePageMapping(page);
     widget->deleteLater();
 
+    if (m_tabs->count() == 0)
+        m_stack->setCurrentWidget(m_home);
+
     updateWindowTitle();
     updateMenuState();
 }
 
 void MainWindow::closeAllSessions()
 {
-    for (int i = m_tabs->count() - 1; i > 0; --i) {
+    for (int i = m_tabs->count() - 1; i >= 0; --i) {
         QWidget *widget = m_tabs->widget(i);
         m_tabs->removeTab(i);
         if (auto *page = qobject_cast<ComparePage *>(widget))
@@ -418,7 +427,7 @@ void MainWindow::updateMenuState()
     if (m_closeAction)
         m_closeAction->setEnabled(hasPage);
     if (m_closeAllAction)
-        m_closeAllAction->setEnabled(m_tabs->count() > 1);
+        m_closeAllAction->setEnabled(m_tabs->count() > 0);
     if (m_openLeftAction)
         m_openLeftAction->setEnabled(hasPage);
     if (m_openRightAction)

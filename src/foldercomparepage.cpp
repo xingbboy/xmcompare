@@ -85,13 +85,14 @@ public:
         painter->setClipRect(opt.rect);
 
         const int centerY = opt.rect.center().y();
+        const bool isDir = index.data(kIsDirRole).toBool();
         int x = opt.rect.left() + 3;
-        if (chip.isValid()) {
-            QRect chipRect(x, centerY - 3, 7, 7);
+        if (chip.isValid() && !isDir) {
+            QRect chipRect(x, centerY - 2, 5, 5);
             painter->fillRect(chipRect, chip);
             painter->setPen(QPen(chip.darker(135), 1));
             painter->drawRect(chipRect.adjusted(0, 0, -1, -1));
-            x += 11;
+            x += 9;
         } else {
             x += 2;
         }
@@ -218,7 +219,7 @@ void FolderComparePage::buildUi()
     layout->addWidget(m_toolBar);
 
     m_splitter = new QSplitter(Qt::Horizontal, this);
-    m_splitter->setHandleWidth(3);
+    m_splitter->setHandleWidth(1);
     m_splitter->setChildrenCollapsible(false);
     m_splitter->addWidget(createSidePanel(true));
     m_splitter->addWidget(createSidePanel(false));
@@ -236,15 +237,16 @@ static QToolBar *createFolderToolBar(QWidget *parent)
     auto *toolbar = new QToolBar(parent);
     toolbar->setMovable(false);
     toolbar->setFloatable(false);
-    toolbar->setIconSize(QSize(20, 20));
+    toolbar->setIconSize(QSize(24, 24));
     toolbar->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
+    toolbar->setFixedHeight(50);
     toolbar->setObjectName(QStringLiteral("folderToolBar"));
     QFont toolbarFont = toolbar->font();
     toolbarFont.setPointSizeF(8.0);
     toolbar->setFont(toolbarFont);
     toolbar->setStyleSheet(QStringLiteral(
-        "QToolBar { spacing: 1px; padding: 2px 3px; }"
-        "QToolButton { padding: 1px 3px; min-width: 24px; }"));
+        "QToolBar { spacing: 0px; padding: 2px 4px; }"
+        "QToolButton { padding: 1px 4px; min-width: 24px; }"));
     return toolbar;
 }
 
@@ -428,7 +430,8 @@ QWidget *FolderComparePage::createSidePanel(bool leftSide)
     pathRow->setObjectName(QStringLiteral("pathRow"));
     pathRow->setAttribute(Qt::WA_StyledBackground, true);
     pathRow->setStyleSheet(QStringLiteral(
-        "QWidget#pathRow { background: #f4f5f7; border-bottom: 1px solid #d7dbe0; }"));
+        "QWidget#pathRow { background: #f0f0f0; border-bottom: 1px solid #808080; }"));
+    pathRow->setFixedHeight(26);
     auto *pathLayout = new QHBoxLayout(pathRow);
     pathLayout->setContentsMargins(2, 1, 2, 2);
     pathLayout->setSpacing(1);
@@ -474,16 +477,17 @@ QWidget *FolderComparePage::createSidePanel(bool leftSide)
     statusRow->setObjectName(QStringLiteral("folderStatusRow"));
     statusRow->setAttribute(Qt::WA_StyledBackground, true);
     statusRow->setStyleSheet(QStringLiteral(
-        "QWidget#folderStatusRow { background: #f5f6f8; border-top: 1px solid #d7dbe0; }"
+        "QWidget#folderStatusRow { background: #f0f0f0; border-top: 1px solid #d7d7d7; }"
         "QLabel { color: #333; }"));
+    statusRow->setFixedHeight(22);
     auto *statusLayout = new QHBoxLayout(statusRow);
-    statusLayout->setContentsMargins(6, 1, 6, 1);
+    statusLayout->setContentsMargins(6, 0, 6, 0);
     statusLayout->setSpacing(4);
 
     auto *countLabel = new QLabel(statusRow);
     auto *diskLabel = new QLabel(statusRow);
     QFont statusFont = countLabel->font();
-    statusFont.setPointSizeF(8.0);
+    statusFont.setPointSizeF(9.0);
     countLabel->setFont(statusFont);
     diskLabel->setFont(statusFont);
     diskLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
@@ -547,7 +551,7 @@ QTreeView *FolderComparePage::createTreeView(bool leftSide)
     header->resizeSection(1, 78);
     header->setSectionResizeMode(2, QHeaderView::Fixed);
     header->resizeSection(2, 132);
-    header->setMinimumHeight(20);
+    header->setFixedHeight(26);
 
     tree->setItemDelegateForColumn(0, new FolderNameDelegate(tree));
 
@@ -641,8 +645,8 @@ void FolderComparePage::rebuildModels()
     m_rightModel->clear();
     m_leftModel->setColumnCount(3);
     m_rightModel->setColumnCount(3);
-    const QStringList headers = {QStringLiteral("名称"), QStringLiteral("大小"),
-                                 QStringLiteral("已修改")};
+    const QStringList headers = {QStringLiteral("名称(N)"), QStringLiteral("大小(Z)"),
+                                 QStringLiteral("已修改(M)")};
     m_leftModel->setHorizontalHeaderLabels(headers);
     m_rightModel->setHorizontalHeaderLabels(headers);
 
@@ -758,7 +762,11 @@ QList<QStandardItem *> FolderComparePage::makeRow(const FolderNode *node, bool l
 
     if (exists) {
         nameItem->setText(node->name);
-        nameItem->setIcon(makeIcon(entry.isDir ? IconKind::Folder : IconKind::File));
+        const bool orphan = node->status == EntryStatus::LeftOnly
+                            || node->status == EntryStatus::RightOnly;
+        nameItem->setIcon(makeIcon(entry.isDir ? (orphan ? IconKind::FolderOrphan
+                                                         : IconKind::Folder)
+                                               : IconKind::File));
         nameItem->setForeground(textColor);
         nameItem->setToolTip(QDir::toNativeSeparators(entry.path));
 

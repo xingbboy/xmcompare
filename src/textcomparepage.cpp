@@ -66,15 +66,16 @@ QToolBar *createTextToolBar(QWidget *parent)
     auto *toolbar = new QToolBar(parent);
     toolbar->setMovable(false);
     toolbar->setFloatable(false);
-    toolbar->setIconSize(QSize(20, 20));
+    toolbar->setIconSize(QSize(24, 24));
     toolbar->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
+    toolbar->setFixedHeight(50);
     toolbar->setObjectName(QStringLiteral("textToolBar"));
     QFont toolbarFont = toolbar->font();
     toolbarFont.setPointSizeF(8.0);
     toolbar->setFont(toolbarFont);
     toolbar->setStyleSheet(QStringLiteral(
-        "QToolBar { spacing: 1px; padding: 2px 3px; }"
-        "QToolButton { padding: 1px 3px; min-width: 24px; }"));
+        "QToolBar { spacing: 0px; padding: 2px 4px; }"
+        "QToolButton { padding: 1px 4px; min-width: 24px; }"));
     return toolbar;
 }
 
@@ -113,7 +114,7 @@ void TextComparePage::buildUi()
     layout->addWidget(m_toolBar);
 
     m_splitter = new QSplitter(Qt::Horizontal, this);
-    m_splitter->setHandleWidth(2);
+    m_splitter->setHandleWidth(1);
     m_splitter->setChildrenCollapsible(false);
     m_splitter->addWidget(createPane(true));
     m_splitter->addWidget(createPane(false));
@@ -184,6 +185,7 @@ void TextComparePage::createToolbar()
     m_toolBar->addSeparator();
     m_rulesAction = makeAction(IconKind::Rules, QStringLiteral("规则"), QStringLiteral("文本比较规则"));
     m_formatAction = makeAction(IconKind::Format, QStringLiteral("格式"), QStringLiteral("编码与显示格式"));
+    m_toolBar->addSeparator();
     m_copyAction = makeAction(IconKind::Copy, QStringLiteral("复制"), QStringLiteral("复制选中文本"));
     m_editAction = makeAction(IconKind::Edit, QStringLiteral("编辑"), QStringLiteral("切换编辑模式"));
     m_editAction->setCheckable(true);
@@ -262,7 +264,8 @@ QWidget *TextComparePage::createPane(bool leftSide)
     pathRow->setObjectName(QStringLiteral("textPathRow"));
     pathRow->setAttribute(Qt::WA_StyledBackground, true);
     pathRow->setStyleSheet(QStringLiteral(
-        "QWidget#textPathRow { background: #f4f5f7; border-bottom: 1px solid #d7dbe0; }"));
+        "QWidget#textPathRow { background: #f0f0f0; border-bottom: 1px solid #808080; }"));
+    pathRow->setFixedHeight(26);
     auto *pathLayout = new QHBoxLayout(pathRow);
     pathLayout->setContentsMargins(2, 1, 2, 2);
     pathLayout->setSpacing(1);
@@ -318,13 +321,14 @@ QWidget *TextComparePage::createPane(bool leftSide)
     auto *infoRow = new QWidget(pane);
     infoRow->setObjectName(QStringLiteral("textInfoRow"));
     infoRow->setAttribute(Qt::WA_StyledBackground, true);
-    infoRow->setStyleSheet(QStringLiteral("QWidget#textInfoRow { background: #ffffff; }"));
+    infoRow->setStyleSheet(QStringLiteral("QWidget#textInfoRow { background: #f0f0f0; }"));
+    infoRow->setFixedHeight(30);
     auto *infoLayout = new QHBoxLayout(infoRow);
-    infoLayout->setContentsMargins(8, 1, 8, 2);
+    infoLayout->setContentsMargins(8, 0, 8, 0);
     infoLayout->setSpacing(0);
     auto *infoLabel = new QLabel(infoRow);
     QFont infoFont = infoLabel->font();
-    infoFont.setPointSizeF(8.0);
+    infoFont.setPointSizeF(9.0);
     infoLabel->setFont(infoFont);
     infoLabel->setStyleSheet(QStringLiteral("color: #444;"));
     infoLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
@@ -384,11 +388,11 @@ QWidget *TextComparePage::createStatusBar()
     status->setObjectName(QStringLiteral("textStatusBar"));
     status->setAttribute(Qt::WA_StyledBackground, true);
     status->setStyleSheet(QStringLiteral(
-        "QWidget#textStatusBar { background: #f5f6f8; border-top: 1px solid #d7dbe0; }"));
+        "QWidget#textStatusBar { background: #f0f0f0; border-top: 1px solid #d7d7d7; }"));
     status->setFixedHeight(22);
 
     auto *layout = new QHBoxLayout(status);
-    layout->setContentsMargins(6, 1, 6, 1);
+    layout->setContentsMargins(6, 0, 6, 0);
     layout->setSpacing(8);
 
     auto addSeparator = [&]() {
@@ -407,32 +411,31 @@ QWidget *TextComparePage::createStatusBar()
     m_insertedLabel = new QLabel(QStringLiteral("插入 0"), status);
     m_deletedLabel = new QLabel(QStringLiteral("删除 0"), status);
     m_minorLabel = new QLabel(QStringLiteral("次要 0"), status);
-    layout->addWidget(m_sameLabel);
-    layout->addWidget(m_changedLabel);
-    layout->addWidget(m_insertedLabel);
-    layout->addWidget(m_deletedLabel);
-    layout->addWidget(m_minorLabel);
-    layout->addStretch(1);
+    for (QLabel *label : {m_sameLabel, m_changedLabel, m_insertedLabel, m_deletedLabel,
+                          m_minorLabel}) {
+        layout->addWidget(label);
+        addSeparator();
+    }
 
     m_positionLabel = new QLabel(QStringLiteral("1:1"), status);
     layout->addWidget(m_positionLabel);
-    layout->addStretch(1);
     addSeparator();
-    m_loadTimeLabel = new QLabel(QStringLiteral("加载耗时: 0.00 秒"), status);
+    m_loadTimeLabel = new QLabel(QStringLiteral("加载时间: 0.00 秒"), status);
     layout->addWidget(m_loadTimeLabel);
+    layout->addStretch(1);
 
     QFont statusFont = status->font();
-    statusFont.setPointSizeF(8.0);
+    statusFont.setPointSizeF(9.0);
     for (QLabel *label : {m_binaryLabel, m_sameLabel, m_changedLabel, m_insertedLabel,
                           m_deletedLabel, m_minorLabel, m_positionLabel, m_loadTimeLabel}) {
         label->setFont(statusFont);
     }
 
-    m_sameLabel->setStyleSheet(QStringLiteral("color: #2e7d32;"));
-    m_changedLabel->setStyleSheet(QStringLiteral("color: #c62828;"));
-    m_insertedLabel->setStyleSheet(QStringLiteral("color: #00695c;"));
-    m_deletedLabel->setStyleSheet(QStringLiteral("color: #6a1b9a;"));
-    m_minorLabel->setStyleSheet(QStringLiteral("color: #ef6c00;"));
+    m_sameLabel->setStyleSheet(QStringLiteral("color: #333;"));
+    m_changedLabel->setStyleSheet(QStringLiteral("color: #333;"));
+    m_insertedLabel->setStyleSheet(QStringLiteral("color: #333;"));
+    m_deletedLabel->setStyleSheet(QStringLiteral("color: #333;"));
+    m_minorLabel->setStyleSheet(QStringLiteral("color: #333;"));
     m_positionLabel->setStyleSheet(QStringLiteral("color: #333;"));
     m_loadTimeLabel->setStyleSheet(QStringLiteral("color: #333;"));
     return status;
@@ -732,7 +735,7 @@ void TextComparePage::updateInfoLabels()
     auto makeInfo = [](const TextFileData &data) {
         if (!data.ok)
             return data.error.isEmpty() ? QStringLiteral("未选择文件") : data.error;
-        return QStringLiteral("%1    %2 字节    %3    %4    %5")
+        return QStringLiteral("%1    %2字节    %3    %4    %5")
             .arg(formatDateTime(data.modified), formatBytesExact(data.size), data.typeName,
                  displayEncodingName(data.encoding), data.eol);
     };
@@ -762,9 +765,9 @@ void TextComparePage::updateStatusBar()
 
     if (m_leftFile.ok && m_rightFile.ok) {
         const bool same = m_leftFile.raw == m_rightFile.raw;
-        m_binaryLabel->setText(same ? QStringLiteral("✔ 二进制相同")
+        m_binaryLabel->setText(same ? QStringLiteral("≡ 二进制相同")
                                     : QStringLiteral("≠ 二进制不同"));
-        m_binaryLabel->setStyleSheet(same ? QStringLiteral("color: #2e7d32;")
+        m_binaryLabel->setStyleSheet(same ? QStringLiteral("color: #333;")
                                           : QStringLiteral("color: #c62828;"));
     } else {
         m_binaryLabel->setText(QStringLiteral("· 二进制无法比较"));
@@ -776,13 +779,12 @@ void TextComparePage::updateStatusBar()
     m_insertedLabel->setText(QStringLiteral("插入 %1").arg(m_diff.insertedLines));
     m_deletedLabel->setText(QStringLiteral("删除 %1").arg(m_diff.deletedLines));
     m_minorLabel->setText(QStringLiteral("次要 %1").arg(m_diff.minorLines));
-    m_minorLabel->setVisible(m_diff.minorLines > 0);
 
     if (m_leftDirty || m_rightDirty) {
         m_loadTimeLabel->setText(QStringLiteral("已修改（未保存）"));
         m_loadTimeLabel->setStyleSheet(QStringLiteral("color: #ef6c00;"));
     } else {
-        m_loadTimeLabel->setText(QStringLiteral("加载耗时: %1 秒")
+        m_loadTimeLabel->setText(QStringLiteral("加载时间: %1 秒")
                                      .arg(m_lastLoadMs / 1000.0, 0, 'f', 2));
         m_loadTimeLabel->setStyleSheet(QStringLiteral("color: #333;"));
     }

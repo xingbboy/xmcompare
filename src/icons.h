@@ -30,6 +30,7 @@ enum class IconKind {
     Minor,
     UpDown,
     Folder,
+    FolderOrphan,
     TextFile,
     CompareFolder,
     CompareText,

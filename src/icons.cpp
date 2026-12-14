@@ -399,6 +399,10 @@ QIcon buildIcon(IconKind kind)
         drawFolder(p, QRectF(2.5, 6.0, 27.0, 21.0));
         break;
     }
+    case IconKind::FolderOrphan: {
+        drawFolder(p, QRectF(2.5, 6.0, 27.0, 21.0), QColor(0x9b, 0x2f, 0xd6));
+        break;
+    }
     case IconKind::TextFile: {
         drawPage(p, QRectF(6.0, 3.0, 20.0, 26.0), kSteel, false);
         p.setPen(QPen(QColor(0x64, 0xb5, 0xf6), 1.5));

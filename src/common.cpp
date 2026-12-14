@@ -34,9 +34,9 @@ QColor entryStatusColor(EntryStatus status)
     case EntryStatus::Different:
         return QColor(0xc6, 0x28, 0x28);
     case EntryStatus::LeftOnly:
-        return QColor(0x6a, 0x1b, 0x9a);
+        return QColor(0x6a, 0x00, 0xd5);
     case EntryStatus::RightOnly:
-        return QColor(0x00, 0x69, 0x5c);
+        return QColor(0x6a, 0x00, 0xd5);
     }
     return QColor();
 }
@@ -49,9 +49,9 @@ QColor entryStatusTextColor(EntryStatus status)
     case EntryStatus::Different:
         return QColor(0xb0, 0x00, 0x20);
     case EntryStatus::LeftOnly:
-        return QColor(0x6a, 0x1b, 0x9a);
+        return QColor(0x6a, 0x00, 0xd5);
     case EntryStatus::RightOnly:
-        return QColor(0x00, 0x69, 0x5c);
+        return QColor(0x6a, 0x00, 0xd5);
     }
     return QColor();
 }
@@ -150,18 +150,19 @@ QMainWindow, QDialog {
     background: #f2f3f5;
 }
 QMenuBar {
-    background: #f5f6f8;
-    border-bottom: 1px solid #d7dbe0;
-    padding: 1px 2px;
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+                stop:0 #ecf0f4, stop:1 #dde3ea);
+    border: none;
+    padding: 0px 2px;
 }
 QMenuBar::item {
     background: transparent;
-    padding: 4px 9px;
+    padding: 6px 10px;
 }
 QMenuBar::item:selected {
     background: #cfe3f7;
     border: 1px solid #a9c7e6;
-    padding: 3px 8px;
+    padding: 5px 9px;
 }
 QMenu {
     background: #ffffff;
@@ -180,22 +181,23 @@ QMenu::separator {
     margin: 3px 5px;
 }
 QToolBar {
-    background: #f5f6f8;
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+                stop:0 #dde3ea, stop:1 #c8d1da);
     border: none;
-    border-bottom: 1px solid #d7dbe0;
-    spacing: 1px;
-    padding: 2px 3px;
+    border-bottom: 1px solid #7a7a7a;
+    spacing: 0px;
+    padding: 2px 4px;
 }
 QToolBar::separator {
-    background: #d3d7dc;
+    background: #a9b4c0;
     width: 1px;
-    margin: 4px 4px;
+    margin: 5px 5px;
 }
 QToolButton {
     background: transparent;
     border: 1px solid transparent;
     border-radius: 2px;
-    padding: 2px 3px;
+    padding: 1px 4px;
     color: #1f2328;
 }
 QToolButton:hover {
@@ -211,10 +213,10 @@ QToolButton:disabled {
 }
 QTreeView, QListView {
     background: #ffffff;
-    alternate-background-color: #fafbfc;
+    alternate-background-color: #f8faf9;
     border: none;
     outline: 0;
-    selection-background-color: #bcd9f5;
+    selection-background-color: #a8cdf1;
     selection-color: #10233a;
 }
 QTreeView::item {
@@ -222,36 +224,40 @@ QTreeView::item {
     border: 0px;
 }
 QTreeView::item:selected {
-    background: #bcd9f5;
+    background: #a8cdf1;
     color: #10233a;
 }
 QHeaderView {
-    background: #f0f1f3;
+    background: #ffffff;
 }
 QHeaderView::section {
-    background: #f0f1f3;
+    background: #ffffff;
     color: #33383f;
     border: none;
-    border-right: 1px solid #e1e4e8;
-    border-bottom: 1px solid #d9dde2;
-    padding: 2px 5px;
+    border-right: 1px solid #e4e4e4;
+    border-bottom: 1px solid #a0a0a0;
+    padding: 0px 5px;
     font-weight: normal;
 }
 QSplitter::handle {
-    background: #cfd4da;
+    background: #a0a0a0;
 }
 QTabWidget::pane {
     border: none;
     background: #ffffff;
 }
+QTabBar {
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+                stop:0 #dde3ea, stop:1 #d2d9e2);
+}
 QTabBar::tab {
-    background: #e6e9ed;
+    background: #e8ecf1;
     color: #2b3138;
-    border: 1px solid #cfd4da;
+    border: 1px solid #a9b4c0;
     border-bottom: none;
-    padding: 3px 10px;
-    margin-right: 2px;
-    min-height: 16px;
+    padding: 4px 10px;
+    margin: 3px 2px 0px 0px;
+    min-height: 17px;
 }
 QTabBar::tab:selected {
     background: #ffffff;
@@ -328,8 +334,8 @@ QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {
     background: none;
 }
 QStatusBar {
-    background: #f5f6f8;
-    border-top: 1px solid #d7dbe0;
+    background: #f0f0f0;
+    border-top: 1px solid #d7d7d7;
 }
 QToolTip {
     background: #ffffe1;
