@@ -8,6 +8,7 @@
 #include <QStringList>
 
 class QAction;
+class QActionGroup;
 class QStackedWidget;
 class QTabWidget;
 class QTimer;
@@ -50,6 +51,25 @@ private:
     void updateMenuState();
     void removePageMapping(ComparePage *page);
 
+    void showOptionsDialog();
+    void showShortcutsDialog();
+    void showAboutDialog();
+    void loadViewSettings();
+    void saveViewSettings();
+    void applyViewSettingsToPage(ComparePage *page);
+    void applyViewSettingsToAllPages();
+    void setToolBarVisible(bool visible);
+    void setStatusBarVisible(bool visible);
+    void setIconSize(int size);
+    void setUiFontSize(int pointSize);
+    void setSyntaxHighlightEnabled(bool enabled);
+    void setSessionSortByName(bool byName);
+    int recentPathLimit() const;
+    int defaultTimestampTolerance() const;
+    bool defaultFolderContentMode() const;
+    QString defaultEncoding() const;
+    bool autoSaveWithoutConfirm() const;
+
     void scheduleSave(ComparePage *page);
     void flushPage(ComparePage *page);
     void flushPendingSaves();
@@ -76,4 +96,20 @@ private:
     QAction *m_findAction = nullptr;
     QAction *m_findNextAction = nullptr;
     QAction *m_homeAction = nullptr;
+    QAction *m_toolBarAction = nullptr;
+    QAction *m_statusBarAction = nullptr;
+    QAction *m_sessionPanelAction = nullptr;
+    QAction *m_syntaxAction = nullptr;
+    QAction *m_sortByTimeAction = nullptr;
+    QAction *m_sortByNameAction = nullptr;
+    QActionGroup *m_iconGroup = nullptr;
+    QActionGroup *m_fontGroup = nullptr;
+
+    bool m_toolBarVisible = true;
+    bool m_statusBarVisible = true;
+    bool m_sessionPanelVisible = true;
+    bool m_syntaxEnabled = true;
+    bool m_sessionSortByName = false;
+    int m_iconSize = 24;
+    int m_uiFontSize = 9;
 };

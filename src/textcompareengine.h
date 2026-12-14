@@ -23,6 +23,8 @@ struct TextFileData {
     QString typeName;
     QDateTime modified;
     qint64 size = 0;
+    // 非空表示文件进入了只读模式（超大文件），内容仍可比较、查找与导航。
+    QString readOnlyReason;
 };
 
 enum class DiffRowType {
@@ -78,4 +80,8 @@ public:
     static QStringList splitLines(const QString &text);
     static QByteArray encodeText(const QString &text, const QString &encodingName,
                                  QString *errorMessage = nullptr);
+    // 按指定行尾与编码生成写回磁盘的字节，必要时补 BOM。
+    static QByteArray encodeForWrite(const QString &text, const QString &encodingName,
+                                     const QString &eol,
+                                     const QByteArray &bom = QByteArray());
 };

@@ -532,6 +532,84 @@ QIcon buildIcon(IconKind kind)
         arrowHead(p, QPointF(7.5, 23.5), kGreen, 6.0);
         break;
     }
+    case IconKind::Stop: {
+        p.setPen(QPen(kRed.darker(120), 1.2));
+        p.setBrush(kRed);
+        p.drawEllipse(QPointF(16.0, 16.0), 12.5, 12.5);
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor(0xff, 0xff, 0xff));
+        p.drawRoundedRect(QRectF(10.0, 10.0, 12.0, 12.0), 1.5, 1.5);
+        break;
+    }
+    case IconKind::Fold: {
+        p.setPen(QPen(kBlue, 2.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.drawLine(QPointF(5.0, 16.0), QPointF(27.0, 16.0));
+        p.setBrush(kBlue);
+        p.setPen(Qt::NoPen);
+        QPolygonF upper;
+        upper << QPointF(16.0, 4.5) << QPointF(10.5, 12.0) << QPointF(21.5, 12.0);
+        p.drawPolygon(upper);
+        QPolygonF lower;
+        lower << QPointF(16.0, 27.5) << QPointF(10.5, 20.0) << QPointF(21.5, 20.0);
+        p.drawPolygon(lower);
+        break;
+    }
+    case IconKind::Unfold: {
+        p.setPen(QPen(kGreen, 2.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.drawLine(QPointF(5.0, 16.0), QPointF(27.0, 16.0));
+        p.setBrush(kGreen);
+        p.setPen(Qt::NoPen);
+        QPolygonF upper;
+        upper << QPointF(16.0, 3.5) << QPointF(10.5, 11.0) << QPointF(21.5, 11.0);
+        p.drawPolygon(upper);
+        QPolygonF lower;
+        lower << QPointF(16.0, 28.5) << QPointF(10.5, 21.0) << QPointF(21.5, 21.0);
+        p.drawPolygon(lower);
+        break;
+    }
+    case IconKind::Bookmark: {
+        QPainterPath ribbon;
+        ribbon.moveTo(9.0, 4.0);
+        ribbon.lineTo(23.0, 4.0);
+        ribbon.lineTo(23.0, 28.0);
+        ribbon.lineTo(16.0, 22.5);
+        ribbon.lineTo(9.0, 28.0);
+        ribbon.closeSubpath();
+        p.setPen(QPen(kBlue.darker(120), 1.3));
+        p.setBrush(QColor(0x64, 0xb5, 0xf6));
+        p.drawPath(ribbon);
+        break;
+    }
+    case IconKind::Merge: {
+        drawPage(p, QRectF(2.0, 6.0, 11.0, 16.0), kSteel, true);
+        drawPage(p, QRectF(2.0, 12.0, 11.0, 16.0), QColor(0x9e, 0x9e, 0x9e), false);
+        p.setPen(QPen(kGreen, 2.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.drawLine(QPointF(15.0, 10.0), QPointF(22.0, 16.0));
+        p.drawLine(QPointF(15.0, 22.0), QPointF(22.0, 16.0));
+        p.drawLine(QPointF(22.0, 16.0), QPointF(29.0, 16.0));
+        break;
+    }
+    case IconKind::Settings: {
+        drawGear(p, QPointF(16.0, 16.0), 12.0, kGray);
+        break;
+    }
+    case IconKind::Pin: {
+        p.setPen(QPen(kAmber.darker(130), 1.2));
+        p.setBrush(kYellow);
+        p.drawEllipse(QPointF(16.0, 9.0), 7.0, 7.0);
+        p.setPen(QPen(kGray, 2.0, Qt::SolidLine, Qt::RoundCap));
+        p.drawLine(QPointF(16.0, 16.0), QPointF(16.0, 27.0));
+        p.setPen(QPen(kAmber.darker(120), 1.1));
+        p.drawLine(QPointF(11.0, 20.0), QPointF(21.0, 20.0));
+        break;
+    }
+    case IconKind::Search: {
+        p.setPen(QPen(kBlue, 2.0));
+        p.setBrush(QColor(0xf5, 0xf9, 0xff));
+        p.drawEllipse(QPointF(14.0, 14.0), 8.0, 8.0);
+        p.drawLine(QPointF(20.0, 20.0), QPointF(28.0, 28.0));
+        break;
+    }
     }
 
     p.end();

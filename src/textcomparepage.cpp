@@ -3,10 +3,12 @@
 #include "codeeditor.h"
 #include "icons.h"
 #include "pathbar.h"
+#include "syntaxhighlighter.h"
 
 #include <QAction>
 #include <QActionGroup>
 #include <QApplication>
+#include <QButtonGroup>
 #include <QCheckBox>
 #include <QClipboard>
 #include <QDialog>
@@ -19,16 +21,20 @@
 #include <QFontMetricsF>
 #include <QFormLayout>
 #include <QFrame>
+#include <QGroupBox>
 #include <QHash>
 #include <QHBoxLayout>
 #include <QInputDialog>
+#include <QJsonArray>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
 #include <QMessageBox>
 #include <QPlainTextEdit>
+#include <QRadioButton>
 #include <QSaveFile>
 #include <QScrollBar>
+#include <QSettings>
 #include <QShortcut>
 #include <QSignalBlocker>
 #include <QSizePolicy>
@@ -40,6 +46,8 @@
 #include <QToolBar>
 #include <QToolButton>
 #include <QVBoxLayout>
+
+#include <exception>
 
 #include <algorithm>
 
@@ -103,6 +111,14 @@ TextComparePage::TextComparePage(const QString &leftPath, const QString &rightPa
     , m_rightPath(rightPath)
 {
     buildUi();
+
+    QSettings defaultSettings;
+    defaultSettings.beginGroup(QStringLiteral("defaults"));
+    m_defaultEncoding = defaultSettings.value(QStringLiteral("defaultEncoding")).toString();
+    defaultSettings.endGroup();
+
+    m_leftHighlighter = new SyntaxHighlighter(m_leftEditor->document());
+    m_rightHighlighter = new SyntaxHighlighter(m_rightEditor->document());
 
     m_editTimer = new QTimer(this);
     m_editTimer->setSingleShot(true);
@@ -221,12 +237,14 @@ void TextComparePage::createToolbar()
     m_allAction = makeAction(IconKind::All, QStringLiteral("全部"), QStringLiteral("显示全部内容"));
     m_diffAction = makeAction(IconKind::Diff, QStringLiteral("差异"), QStringLiteral("仅显示差异区段"));
     m_sameAction = makeAction(IconKind::Same, QStringLiteral("相同"), QStringLiteral("仅显示相同区段"));
+    m_conflictAction = makeAction(IconKind::Merge, QStringLiteral("冲突"),
+                                  QStringLiteral("仅显示两侧都修改的冲突区段"));
     m_upDownAction = makeAction(IconKind::UpDown, QStringLiteral("上下"), QStringLiteral("上下同步滚动"));
     m_minorAction = makeAction(IconKind::Minor, QStringLiteral("次要"), QStringLiteral("显示空白/大小写等次要差异"));
 
     auto *viewGroup = new QActionGroup(this);
     viewGroup->setExclusive(true);
-    for (QAction *action : {m_allAction, m_diffAction, m_sameAction}) {
+    for (QAction *action : {m_allAction, m_diffAction, m_sameAction, m_conflictAction}) {
         action->setCheckable(true);
         viewGroup->addAction(action);
     }
@@ -243,6 +261,8 @@ void TextComparePage::createToolbar()
             [this]() { applyViewMode(ViewMode::Differences); });
     connect(m_sameAction, &QAction::triggered, this,
             [this]() { applyViewMode(ViewMode::Same); });
+    connect(m_conflictAction, &QAction::triggered, this,
+            [this]() { applyViewMode(ViewMode::Conflicts); });
     connect(m_upDownAction, &QAction::toggled, this, [this](bool checked) {
         m_syncScroll = checked;
         if (checked && m_viewMode == ViewMode::All) {
@@ -302,6 +322,60 @@ void TextComparePage::createToolbar()
                            [this]() { copySectionToSide(false, true); });
     m_copyAllAction->setMenu(copyAllMenu);
 
+    // 差异导航快捷键：Alt+↓ / Alt+↑（作用域限制在比较页内）。
+    m_nextSectionAction->setShortcut(QKeySequence(QStringLiteral("Alt+Down")));
+    m_nextSectionAction->setShortcutContext(Qt::WidgetWithChildrenShortcut);
+    m_prevSectionAction->setShortcut(QKeySequence(QStringLiteral("Alt+Up")));
+    m_prevSectionAction->setShortcutContext(Qt::WidgetWithChildrenShortcut);
+    addAction(m_nextSectionAction);
+    addAction(m_prevSectionAction);
+
+    m_mergeAction = makeAction(IconKind::Merge, QStringLiteral("合并"),
+                               QStringLiteral("合并输出"));
+    auto *mergeMenu = new QMenu(this);
+    mergeMenu->addAction(QStringLiteral("保存合并结果…"), this,
+                         [this]() { showMergeDialog(); });
+    mergeMenu->addSeparator();
+    mergeMenu->addAction(QStringLiteral("仅显示冲突"), this, [this]() {
+        applyViewMode(m_viewMode == ViewMode::Conflicts ? ViewMode::All : ViewMode::Conflicts);
+    });
+    m_mergeAction->setMenu(mergeMenu);
+
+    m_toggleBookmarkAction = new QAction(makeIcon(IconKind::Bookmark), QStringLiteral("书签"),
+                                        this);
+    m_toggleBookmarkAction->setToolTip(QStringLiteral("切换书签（F2）"));
+    m_toggleBookmarkAction->setShortcut(QKeySequence(Qt::Key_F2));
+    m_toggleBookmarkAction->setShortcutContext(Qt::WidgetWithChildrenShortcut);
+    connect(m_toggleBookmarkAction, &QAction::triggered, this,
+            &TextComparePage::toggleBookmark);
+    addAction(m_toggleBookmarkAction);
+
+    m_nextBookmarkAction = new QAction(QStringLiteral("下一个书签"), this);
+    m_nextBookmarkAction->setShortcut(QKeySequence(QStringLiteral("Shift+F2")));
+    m_nextBookmarkAction->setShortcutContext(Qt::WidgetWithChildrenShortcut);
+    connect(m_nextBookmarkAction, &QAction::triggered, this, [this]() { goToBookmark(true); });
+    addAction(m_nextBookmarkAction);
+
+    m_prevBookmarkAction = new QAction(QStringLiteral("上一个书签"), this);
+    m_prevBookmarkAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+F2")));
+    m_prevBookmarkAction->setShortcutContext(Qt::WidgetWithChildrenShortcut);
+    connect(m_prevBookmarkAction, &QAction::triggered, this, [this]() { goToBookmark(false); });
+    addAction(m_prevBookmarkAction);
+
+    auto *bookmarkMenu = new QMenu(this);
+    bookmarkMenu->addAction(QStringLiteral("切换书签（F2）"), this,
+                            &TextComparePage::toggleBookmark);
+    bookmarkMenu->addAction(QStringLiteral("下一个书签（Shift+F2）"), this,
+                            [this]() { goToBookmark(true); });
+    bookmarkMenu->addAction(QStringLiteral("上一个书签（Ctrl+Shift+F2）"), this,
+                            [this]() { goToBookmark(false); });
+    bookmarkMenu->addSeparator();
+    bookmarkMenu->addAction(QStringLiteral("清除全部书签"), this, [this]() {
+        m_bookmarkLines.clear();
+        updateBookmarkMarkers();
+        emit stateChanged();
+    });
+
     m_toolBar->addSeparator();
     m_swapAction = makeAction(IconKind::Swap, QStringLiteral("交换"), QStringLiteral("交换左右两侧"));
     m_reloadAction = makeAction(IconKind::Reload, QStringLiteral("重载"), QStringLiteral("重新读取文件"));
@@ -318,6 +392,70 @@ void TextComparePage::createToolbar()
     m_sessionAction->setMenu(sessionMenu);
 
     auto *formatMenu = new QMenu(this);
+
+    m_lineNumbersAction = formatMenu->addAction(QStringLiteral("显示行号"));
+    m_lineNumbersAction->setCheckable(true);
+    m_lineNumbersAction->setChecked(m_lineNumbersVisible);
+    connect(m_lineNumbersAction, &QAction::toggled, this, [this](bool checked) {
+        m_lineNumbersVisible = checked;
+        updateDisplayOptions();
+        emit stateChanged();
+    });
+
+    m_wordWrapAction = formatMenu->addAction(QStringLiteral("自动换行"));
+    m_wordWrapAction->setCheckable(true);
+    m_wordWrapAction->setChecked(m_wordWrapEnabled);
+    connect(m_wordWrapAction, &QAction::toggled, this, [this](bool checked) {
+        m_wordWrapEnabled = checked;
+        updateDisplayOptions();
+        emit stateChanged();
+    });
+
+    m_whitespaceAction = formatMenu->addAction(QStringLiteral("显示空白字符"));
+    m_whitespaceAction->setCheckable(true);
+    m_whitespaceAction->setChecked(m_showWhitespace);
+    connect(m_whitespaceAction, &QAction::toggled, this, [this](bool checked) {
+        m_showWhitespace = checked;
+        updateDisplayOptions();
+        emit stateChanged();
+    });
+
+    m_syntaxAction = formatMenu->addAction(QStringLiteral("语法着色"));
+    m_syntaxAction->setCheckable(true);
+    m_syntaxAction->setChecked(m_syntaxEnabled);
+    connect(m_syntaxAction, &QAction::toggled, this,
+            [this](bool checked) { setSyntaxHighlightEnabled(checked); });
+
+    formatMenu->addSeparator();
+    m_foldAction = formatMenu->addAction(QStringLiteral("折叠相同区块"));
+    m_foldAction->setCheckable(true);
+    m_foldAction->setChecked(m_foldingEnabled);
+    connect(m_foldAction, &QAction::toggled, this,
+            [this](bool checked) { setFoldingEnabled(checked); });
+
+    m_expandAllFoldsAction = formatMenu->addAction(QStringLiteral("全部展开"));
+    connect(m_expandAllFoldsAction, &QAction::triggered, this,
+            &TextComparePage::expandAllFolds);
+    m_collapseAllFoldsAction = formatMenu->addAction(QStringLiteral("全部折叠"));
+    connect(m_collapseAllFoldsAction, &QAction::triggered, this,
+            &TextComparePage::collapseAllFolds);
+
+    formatMenu->addSeparator();
+    QAction *conflictItem = formatMenu->addAction(QStringLiteral("仅显示冲突"));
+    conflictItem->setCheckable(true);
+    conflictItem->setChecked(m_viewMode == ViewMode::Conflicts);
+    connect(conflictItem, &QAction::toggled, this, [this](bool checked) {
+        applyViewMode(checked ? ViewMode::Conflicts : ViewMode::All);
+    });
+    connect(m_conflictAction, &QAction::toggled, conflictItem, [conflictItem](bool checked) {
+        const QSignalBlocker blocker(conflictItem);
+        conflictItem->setChecked(checked);
+    });
+
+    formatMenu->addSeparator();
+    formatMenu->addMenu(bookmarkMenu);
+
+    formatMenu->addSeparator();
     const QStringList encodings = {QStringLiteral("自动"), QStringLiteral("UTF-8"),
                                    QStringLiteral("UTF-16"), QStringLiteral("GB18030"),
                                    QStringLiteral("Latin-1")};
@@ -358,6 +496,7 @@ void TextComparePage::createToolbar()
     enableInstantPopup(m_sessionAction);
     enableInstantPopup(m_formatAction);
     enableInstantPopup(m_copyAllAction);
+    enableInstantPopup(m_mergeAction);
 
     updateViewActions();
     updateEncodingActions();
@@ -477,6 +616,19 @@ QWidget *TextComparePage::createPane(bool leftSide)
             setActiveSide(leftSide);
         updateCursorPosition();
     });
+    connect(editor, &CodeEditor::blockDoubleClicked, this, [this](int blockNumber) {
+        // 双击折叠占位行：展开该段相同内容。
+        if (!m_foldingEnabled || !m_foldMarkerRow.contains(blockNumber))
+            return;
+        m_expandedFoldStarts.insert(m_foldMarkerRow.value(blockNumber));
+        const int keep = m_leftEditor->verticalScrollBar()->value();
+        buildAllView();
+        m_syncingScroll = true;
+        m_leftEditor->verticalScrollBar()->setValue(keep);
+        m_rightEditor->verticalScrollBar()->setValue(keep);
+        m_syncingScroll = false;
+        emit stateChanged();
+    });
     connect(editor, &CodeEditor::textChanged, this, [this, leftSide, editor]() {
         if (m_loading || !m_editing || m_viewMode != ViewMode::All)
             return;
@@ -537,6 +689,10 @@ QWidget *TextComparePage::createStatusBar()
     m_positionLabel = new QLabel(QStringLiteral("1:1"), status);
     layout->addWidget(m_positionLabel);
     addSeparator();
+    m_readOnlyLabel = new QLabel(status);
+    m_readOnlyLabel->setStyleSheet(QStringLiteral("color: #b26a00;"));
+    m_readOnlyLabel->hide();
+    layout->addWidget(m_readOnlyLabel);
     m_loadTimeLabel = new QLabel(QStringLiteral("加载时间: 0.00 秒"), status);
     layout->addWidget(m_loadTimeLabel);
     layout->addStretch(1);
@@ -545,7 +701,7 @@ QWidget *TextComparePage::createStatusBar()
     statusFont.setPointSizeF(9.0);
     for (QLabel *label : {m_binaryLabel, m_sameLabel, m_changedLabel, m_insertedLabel,
                           m_deletedLabel, m_minorLabel, m_eolLabel, m_positionLabel,
-                          m_loadTimeLabel}) {
+                          m_loadTimeLabel, m_readOnlyLabel}) {
         label->setFont(statusFont);
     }
 
@@ -557,6 +713,7 @@ QWidget *TextComparePage::createStatusBar()
     m_eolLabel->setStyleSheet(QStringLiteral("color: #333;"));
     m_positionLabel->setStyleSheet(QStringLiteral("color: #333;"));
     m_loadTimeLabel->setStyleSheet(QStringLiteral("color: #333;"));
+    m_statusBar = status;
     return status;
 }
 
@@ -601,27 +758,47 @@ void TextComparePage::loadFiles(bool initialLoad)
     }
 
     QString error;
-    m_engine.loadFile(m_leftPath, m_leftEncodingOverride, &m_leftFile, &error);
-    m_engine.loadFile(m_rightPath, m_rightEncodingOverride, &m_rightFile, &error);
+    const QString leftOverride =
+        m_leftEncodingOverride.isEmpty() ? m_defaultEncoding : m_leftEncodingOverride;
+    const QString rightOverride =
+        m_rightEncodingOverride.isEmpty() ? m_defaultEncoding : m_rightEncodingOverride;
+    try {
+        m_engine.loadFile(m_leftPath, leftOverride, &m_leftFile, &error);
+        m_engine.loadFile(m_rightPath, rightOverride, &m_rightFile, &error);
 
-    m_leftText = m_leftFile.ok ? m_leftFile.text : QString();
-    m_rightText = m_rightFile.ok ? m_rightFile.text : QString();
-    m_leftDirty = false;
-    m_rightDirty = false;
-    m_currentSection = -1;
+        m_leftText = m_leftFile.ok ? m_leftFile.text : QString();
+        m_rightText = m_rightFile.ok ? m_rightFile.text : QString();
+        m_leftDirty = false;
+        m_rightDirty = false;
+        m_currentSection = -1;
 
-    m_loading = true;
-    cancelChunkedFill();
-    m_pendingScrollLeft = -1;
-    m_pendingScrollRight = -1;
-    m_leftEditor->clear();
-    m_rightEditor->clear();
-    m_loading = false;
+        m_loading = true;
+        cancelChunkedFill();
+        m_pendingScrollLeft = -1;
+        m_pendingScrollRight = -1;
+        m_leftEditor->clear();
+        m_rightEditor->clear();
+        m_loading = false;
 
-    updateEditorPlaceholders();
-    recomputeDiff();
-    applyViewMode(m_viewMode);
-    updateInfoLabels();
+        updateEditorPlaceholders();
+        recomputeDiff();
+        applyViewMode(m_viewMode);
+        updateReadOnlyState();
+        updateSyntaxHighlighters();
+        updateDisplayOptions();
+        updateInfoLabels();
+    } catch (const std::exception &exception) {
+        m_loading = false;
+        m_leftFile.ok = false;
+        m_rightFile.ok = false;
+        m_leftText.clear();
+        m_rightText.clear();
+        showErrorDialog(this, QStringLiteral("文本比较"),
+                        QString::fromUtf8(exception.what()));
+    } catch (...) {
+        m_loading = false;
+        showErrorDialog(this, QStringLiteral("文本比较"), QStringLiteral("加载文件时发生未知错误"));
+    }
 
     m_lastLoadMs = static_cast<int>(timer.elapsed());
     updateStatusBar();
@@ -643,6 +820,122 @@ void TextComparePage::updateEditorPlaceholders()
                            : (m_rightFile.error.isEmpty() ? QStringLiteral("选择文件后显示内容…")
                                                           : m_rightFile.error));
     }
+}
+
+void TextComparePage::updateReadOnlyState()
+{
+    const auto countLines = [](const QString &text) {
+        int count = 1;
+        for (int i = 0; i < text.size(); ++i) {
+            if (text.at(i) == QLatin1Char('\n'))
+                ++count;
+        }
+        return count;
+    };
+
+    QString reason = m_leftFile.readOnlyReason;
+    if (reason.isEmpty())
+        reason = m_rightFile.readOnlyReason;
+
+    if (reason.isEmpty() && m_leftFile.ok && countLines(m_leftText) > 2000000)
+        reason = QStringLiteral("行数超过 200 万行");
+    if (reason.isEmpty() && m_rightFile.ok && countLines(m_rightText) > 2000000)
+        reason = QStringLiteral("行数超过 200 万行");
+
+    m_readOnlyMode = !reason.isEmpty();
+    m_readOnlyReason = reason;
+
+    if (m_readOnlyMode && m_editing) {
+        m_editing = false;
+        if (m_editAction)
+            m_editAction->setChecked(false);
+        if (m_leftEditor)
+            m_leftEditor->setReadOnly(true);
+        if (m_rightEditor)
+            m_rightEditor->setReadOnly(true);
+    }
+
+    if (m_readOnlyLabel) {
+        m_readOnlyLabel->setVisible(m_readOnlyMode);
+        m_readOnlyLabel->setText(m_readOnlyMode
+                                     ? QStringLiteral("只读：%1").arg(m_readOnlyReason)
+                                     : QString());
+        m_readOnlyLabel->setToolTip(
+            m_readOnlyMode
+                ? QStringLiteral("文件为 %1，已自动进入只读模式；查找与差异导航仍可使用。")
+                      .arg(m_readOnlyReason)
+                : QString());
+    }
+    updateViewActions();
+}
+
+void TextComparePage::updateSyntaxHighlighters()
+{
+    if (!m_leftHighlighter || !m_rightHighlighter)
+        return;
+
+    if (!m_syntaxEnabled) {
+        m_leftHighlighter->setLanguage(SyntaxHighlighter::Language::Plain);
+        m_rightHighlighter->setLanguage(SyntaxHighlighter::Language::Plain);
+        return;
+    }
+    m_leftHighlighter->setLanguage(SyntaxHighlighter::languageForFile(m_leftPath));
+    m_rightHighlighter->setLanguage(SyntaxHighlighter::languageForFile(m_rightPath));
+}
+
+void TextComparePage::updateDisplayOptions()
+{
+    for (CodeEditor *editor : {m_leftEditor, m_rightEditor}) {
+        if (!editor)
+            continue;
+        editor->setLineNumbersVisible(m_lineNumbersVisible);
+        editor->setLineWrapMode(m_wordWrapEnabled ? QPlainTextEdit::WidgetWidth
+                                                 : QPlainTextEdit::NoWrap);
+        editor->setShowWhitespace(m_showWhitespace);
+    }
+
+    if (m_lineNumbersAction) {
+        const QSignalBlocker blocker(m_lineNumbersAction);
+        m_lineNumbersAction->setChecked(m_lineNumbersVisible);
+    }
+    if (m_wordWrapAction) {
+        const QSignalBlocker blocker(m_wordWrapAction);
+        m_wordWrapAction->setChecked(m_wordWrapEnabled);
+    }
+    if (m_whitespaceAction) {
+        const QSignalBlocker blocker(m_whitespaceAction);
+        m_whitespaceAction->setChecked(m_showWhitespace);
+    }
+    if (m_syntaxAction) {
+        const QSignalBlocker blocker(m_syntaxAction);
+        m_syntaxAction->setChecked(m_syntaxEnabled);
+    }
+}
+
+void TextComparePage::setSyntaxHighlightEnabled(bool enabled)
+{
+    m_syntaxEnabled = enabled;
+    updateSyntaxHighlighters();
+    updateDisplayOptions();
+    emit stateChanged();
+}
+
+void TextComparePage::setToolBarVisible(bool visible)
+{
+    if (m_toolBar)
+        m_toolBar->setVisible(visible);
+}
+
+void TextComparePage::setStatusBarVisible(bool visible)
+{
+    if (m_statusBar)
+        m_statusBar->setVisible(visible);
+}
+
+void TextComparePage::setToolBarIconSize(int size)
+{
+    if (m_toolBar && size > 0)
+        m_toolBar->setIconSize(QSize(size, size));
 }
 
 void TextComparePage::recomputeDiff()
@@ -677,11 +970,14 @@ void TextComparePage::applyViewMode(ViewMode mode, bool preserveScroll)
     }
 
     m_viewMode = mode;
-    if (mode == ViewMode::All)
+    if (mode == ViewMode::All && !m_foldingEnabled)
         buildAllView();
+    else if (mode == ViewMode::All)
+        buildFoldedView();
     else
         buildFilteredView();
 
+    updateBookmarkMarkers();
     updateViewActions();
     updateStatusBar();
 }
@@ -689,6 +985,9 @@ void TextComparePage::applyViewMode(ViewMode mode, bool preserveScroll)
 void TextComparePage::buildAllView()
 {
     cancelChunkedFill();
+
+    m_foldMarkerRow.clear();
+    m_foldMarkerCount.clear();
 
     m_loading = true;
     m_leftEditor->setLineNumberMap({});
@@ -858,24 +1157,28 @@ void TextComparePage::buildFilteredView()
     const QStringList leftLines = TextCompareEngine::splitLines(m_leftText);
     const QStringList rightLines = TextCompareEngine::splitLines(m_rightText);
 
-    QVector<int> selectedRows;
-    for (int i = 0; i < m_diff.rows.size(); ++i) {
-        const DiffRow &row = m_diff.rows.at(i);
-        if (m_viewMode == ViewMode::Differences) {
-            if (row.type != DiffRowType::Equal || (row.minor && m_options.showMinor))
-                selectedRows.append(i);
-        } else {
-            if (row.type == DiffRowType::Equal && !(row.minor && m_options.showMinor))
-                selectedRows.append(i);
-        }
-    }
-
     QVector<int> rowSection(m_diff.rows.size(), -1);
     for (int i = 0; i < m_diff.sections.size(); ++i) {
         const DiffSection &section = m_diff.sections.at(i);
         for (int row = section.firstRow; row <= section.lastRow; ++row) {
             if (row >= 0 && row < rowSection.size())
                 rowSection[row] = i;
+        }
+    }
+
+    QVector<int> selectedRows;
+    for (int i = 0; i < m_diff.rows.size(); ++i) {
+        const DiffRow &row = m_diff.rows.at(i);
+        if (m_viewMode == ViewMode::Differences) {
+            if (row.type != DiffRowType::Equal || (row.minor && m_options.showMinor))
+                selectedRows.append(i);
+        } else if (m_viewMode == ViewMode::Conflicts) {
+            const int section = rowSection.value(i, -1);
+            if (section >= 0 && sectionIsConflict(m_diff.sections.at(section)))
+                selectedRows.append(i);
+        } else {
+            if (row.type == DiffRowType::Equal && !(row.minor && m_options.showMinor))
+                selectedRows.append(i);
         }
     }
 
@@ -963,9 +1266,11 @@ void TextComparePage::buildFilteredView()
     }
 
     if (outLeft.isEmpty()) {
-        const QString message = m_viewMode == ViewMode::Differences
-            ? QStringLiteral("（没有差异）")
-            : QStringLiteral("（没有相同行）");
+        QString message = QStringLiteral("（没有相同行）");
+        if (m_viewMode == ViewMode::Differences)
+            message = QStringLiteral("（没有差异）");
+        else if (m_viewMode == ViewMode::Conflicts)
+            message = QStringLiteral("（没有冲突区段）");
         outLeft.append(message);
         outRight.append(message);
         mapLeft.append(0);
@@ -983,8 +1288,252 @@ void TextComparePage::buildFilteredView()
     m_rightEditor->setDiffHighlights(changedRight, minorRight, changeSpansRight,
                                      minorSpansRight);
 
+    updateBookmarkMarkers();
     m_leftEditor->verticalScrollBar()->setValue(0);
     m_rightEditor->verticalScrollBar()->setValue(0);
+}
+
+int TextComparePage::visibleRowCount() const
+{
+    return m_leftEditor ? m_leftEditor->blockCount() : 0;
+}
+
+bool TextComparePage::sectionIsConflict(const DiffSection &section) const
+{
+    for (int row = section.firstRow; row <= section.lastRow; ++row) {
+        if (row < 0 || row >= m_diff.rows.size())
+            continue;
+        if (m_diff.rows.at(row).type == DiffRowType::Change)
+            return true;
+    }
+    return false;
+}
+
+int TextComparePage::conflictCount() const
+{
+    int count = 0;
+    for (const DiffSection &section : m_diff.sections) {
+        if (sectionIsConflict(section))
+            ++count;
+    }
+    return count;
+}
+
+void TextComparePage::buildFoldedView()
+{
+    cancelChunkedFill();
+
+    const QStringList leftLines = TextCompareEngine::splitLines(m_leftText);
+    const QStringList rightLines = TextCompareEngine::splitLines(m_rightText);
+
+    QVector<int> rowSection(m_diff.rows.size(), -1);
+    for (int i = 0; i < m_diff.sections.size(); ++i) {
+        const DiffSection &section = m_diff.sections.at(i);
+        for (int row = section.firstRow; row <= section.lastRow; ++row) {
+            if (row >= 0 && row < rowSection.size())
+                rowSection[row] = i;
+        }
+    }
+
+    m_sectionBlockLeft = QVector<int>(m_diff.sections.size(), -1);
+    m_sectionBlockRight = QVector<int>(m_diff.sections.size(), -1);
+    m_foldMarkerRow.clear();
+    m_foldMarkerCount.clear();
+
+    QStringList outLeft;
+    QStringList outRight;
+    QVector<int> mapLeft;
+    QVector<int> mapRight;
+    QSet<int> changedLeft;
+    QSet<int> changedRight;
+    QSet<int> minorLeft;
+    QSet<int> minorRight;
+    QHash<int, QVector<CodeEditor::InlineSpan>> changeSpansLeft;
+    QHash<int, QVector<CodeEditor::InlineSpan>> changeSpansRight;
+    QHash<int, QVector<CodeEditor::InlineSpan>> minorSpansLeft;
+    QHash<int, QVector<CodeEditor::InlineSpan>> minorSpansRight;
+
+    const auto rowIsFoldableEqual = [this](const DiffRow &row) {
+        return row.type == DiffRowType::Equal && !(row.minor && m_options.showMinor);
+    };
+
+    const auto appendRow = [&](int rowIndex) {
+        const DiffRow &row = m_diff.rows.at(rowIndex);
+        QString leftText;
+        QString rightText;
+        if (row.leftLine > 0 && row.leftLine <= leftLines.size())
+            leftText = leftLines.at(row.leftLine - 1);
+        if (row.rightLine > 0 && row.rightLine <= rightLines.size())
+            rightText = rightLines.at(row.rightLine - 1);
+
+        outLeft.append(leftText);
+        outRight.append(rightText);
+        mapLeft.append(row.leftLine > 0 ? row.leftLine : 0);
+        mapRight.append(row.rightLine > 0 ? row.rightLine : 0);
+
+        const int block = outLeft.size() - 1;
+        const int sectionIndex = rowSection.value(rowIndex, -1);
+        const bool minorRow = row.minor && m_options.showMinor;
+
+        if (row.type != DiffRowType::Equal) {
+            if (row.leftLine > 0) {
+                changedLeft.insert(block);
+                if (sectionIndex >= 0 && m_sectionBlockLeft.value(sectionIndex) < 0)
+                    m_sectionBlockLeft[sectionIndex] = block;
+            }
+            if (row.rightLine > 0) {
+                changedRight.insert(block);
+                if (sectionIndex >= 0 && m_sectionBlockRight.value(sectionIndex) < 0)
+                    m_sectionBlockRight[sectionIndex] = block;
+            }
+        }
+        if (minorRow) {
+            if (row.leftLine > 0) {
+                minorLeft.insert(block);
+                if (sectionIndex >= 0 && m_sectionBlockLeft.value(sectionIndex) < 0)
+                    m_sectionBlockLeft[sectionIndex] = block;
+            }
+            if (row.rightLine > 0) {
+                minorRight.insert(block);
+                if (sectionIndex >= 0 && m_sectionBlockRight.value(sectionIndex) < 0)
+                    m_sectionBlockRight[sectionIndex] = block;
+            }
+        }
+
+        const bool showSpans = row.type == DiffRowType::Change
+            || (row.type == DiffRowType::Equal && minorRow);
+        if (showSpans && row.leftLine > 0 && !row.leftSpans.isEmpty()) {
+            auto &target = minorRow ? minorSpansLeft : changeSpansLeft;
+            target.insert(block, toInlineSpans(row.leftSpans));
+        }
+        if (showSpans && row.rightLine > 0 && !row.rightSpans.isEmpty()) {
+            auto &target = minorRow ? minorSpansRight : changeSpansRight;
+            target.insert(block, toInlineSpans(row.rightSpans));
+        }
+    };
+
+    constexpr int kFoldThreshold = 6;
+    int index = 0;
+    while (index < m_diff.rows.size()) {
+        if (!rowIsFoldableEqual(m_diff.rows.at(index))) {
+            appendRow(index);
+            ++index;
+            continue;
+        }
+
+        int end = index;
+        while (end + 1 < m_diff.rows.size() && rowIsFoldableEqual(m_diff.rows.at(end + 1)))
+            ++end;
+
+        const int runLength = end - index + 1;
+        if (runLength < kFoldThreshold || m_expandedFoldStarts.contains(index)) {
+            for (int row = index; row <= end; ++row)
+                appendRow(row);
+        } else {
+            const QString marker =
+                QStringLiteral("⋯ 相同 %1 行（双击展开）⋯").arg(runLength);
+            const int block = outLeft.size();
+            outLeft.append(marker);
+            outRight.append(marker);
+            mapLeft.append(0);
+            mapRight.append(0);
+            m_foldMarkerRow.insert(block, index);
+            m_foldMarkerCount.insert(block, runLength);
+        }
+        index = end + 1;
+    }
+
+    if (outLeft.isEmpty()) {
+        outLeft.append(QStringLiteral("（没有内容）"));
+        outRight.append(QStringLiteral("（没有内容）"));
+        mapLeft.append(0);
+        mapRight.append(0);
+    }
+
+    m_loading = true;
+    QString leftDisplay = outLeft.join(QLatin1Char('\n'));
+    QString rightDisplay = outRight.join(QLatin1Char('\n'));
+    // 与普通视图一致，保留原文末尾换行对应的空行。
+    if (m_leftText.endsWith(QLatin1Char('\n')))
+        leftDisplay.append(QLatin1Char('\n'));
+    if (m_rightText.endsWith(QLatin1Char('\n')))
+        rightDisplay.append(QLatin1Char('\n'));
+    m_leftEditor->setPlainText(leftDisplay);
+    m_rightEditor->setPlainText(rightDisplay);
+    m_loading = false;
+
+    m_leftEditor->setLineNumberMap(mapLeft);
+    m_rightEditor->setLineNumberMap(mapRight);
+    m_leftEditor->setDiffHighlights(changedLeft, minorLeft, changeSpansLeft, minorSpansLeft);
+    m_rightEditor->setDiffHighlights(changedRight, minorRight, changeSpansRight,
+                                     minorSpansRight);
+
+    updateBookmarkMarkers();
+    m_leftEditor->verticalScrollBar()->setValue(0);
+    m_rightEditor->verticalScrollBar()->setValue(0);
+}
+
+void TextComparePage::setFoldingEnabled(bool enabled)
+{
+    if (m_foldingEnabled == enabled) {
+        updateViewActions();
+        return;
+    }
+    if (enabled && m_editing)
+        toggleEditing(false);
+
+    m_foldingEnabled = enabled;
+    if (enabled) {
+        // 先折叠全部可折叠区块，便于快速浏览；可逐段双击展开。
+        m_expandedFoldStarts.clear();
+        if (m_viewMode != ViewMode::All)
+            applyViewMode(ViewMode::All);
+        else
+            buildFoldedView();
+    } else {
+        m_expandedFoldStarts.clear();
+        applyViewMode(m_viewMode);
+    }
+    updateViewActions();
+    emit stateChanged();
+}
+
+void TextComparePage::expandAllFolds()
+{
+    if (!m_foldingEnabled) {
+        setFoldingEnabled(true);
+        return;
+    }
+    // 每段相同区块都以“首个相同行下标”为键。
+    int index = 0;
+    while (index < m_diff.rows.size()) {
+        const DiffRow &row = m_diff.rows.at(index);
+        if (row.type != DiffRowType::Equal || (row.minor && m_options.showMinor)) {
+            ++index;
+            continue;
+        }
+        int end = index;
+        while (end + 1 < m_diff.rows.size() && m_diff.rows.at(end + 1).type == DiffRowType::Equal
+               && !(m_diff.rows.at(end + 1).minor && m_options.showMinor)) {
+            ++end;
+        }
+        if (end - index + 1 >= 6)
+            m_expandedFoldStarts.insert(index);
+        index = end + 1;
+    }
+    buildFoldedView();
+    emit stateChanged();
+}
+
+void TextComparePage::collapseAllFolds()
+{
+    if (!m_foldingEnabled) {
+        setFoldingEnabled(true);
+        return;
+    }
+    m_expandedFoldStarts.clear();
+    buildFoldedView();
+    emit stateChanged();
 }
 
 void TextComparePage::updateInfoLabels()
@@ -1097,17 +1646,26 @@ void TextComparePage::updateViewActions()
     const QSignalBlocker blockerAll(m_allAction);
     const QSignalBlocker blockerDiff(m_diffAction);
     const QSignalBlocker blockerSame(m_sameAction);
+    const QSignalBlocker blockerConflict(m_conflictAction);
     const QSignalBlocker blockerMinor(m_minorAction);
     const QSignalBlocker blockerUpDown(m_upDownAction);
     const QSignalBlocker blockerEdit(m_editAction);
+    const QSignalBlocker blockerFold(m_foldAction);
 
     m_allAction->setChecked(m_viewMode == ViewMode::All);
     m_diffAction->setChecked(m_viewMode == ViewMode::Differences);
     m_sameAction->setChecked(m_viewMode == ViewMode::Same);
+    m_conflictAction->setChecked(m_viewMode == ViewMode::Conflicts);
     m_minorAction->setChecked(m_options.showMinor);
     m_upDownAction->setChecked(m_syncScroll);
     m_editAction->setChecked(m_editing);
-    m_editAction->setEnabled(m_viewMode == ViewMode::All);
+    m_editAction->setEnabled(m_viewMode == ViewMode::All && !m_readOnlyMode);
+    if (m_foldAction)
+        m_foldAction->setChecked(m_foldingEnabled);
+    if (m_expandAllFoldsAction)
+        m_expandAllFoldsAction->setEnabled(m_foldingEnabled);
+    if (m_collapseAllFoldsAction)
+        m_collapseAllFoldsAction->setEnabled(m_foldingEnabled);
 
     const bool hasSections = m_viewMode != ViewMode::Same && !m_diff.sections.isEmpty();
     m_prevSectionAction->setEnabled(hasSections);
@@ -1121,8 +1679,18 @@ void TextComparePage::updateViewActions()
         m_copyToRightAction->setEnabled(canCopySections);
     if (m_copyAllAction)
         m_copyAllAction->setEnabled(canCopySections);
+    if (m_mergeAction)
+        m_mergeAction->setEnabled(canCopySections);
     if (m_saveAction)
         m_saveAction->setEnabled(m_editing);
+    if (m_toggleBookmarkAction)
+        m_toggleBookmarkAction->setEnabled(m_leftFile.ok || m_rightFile.ok);
+    if (m_nextBookmarkAction)
+        m_nextBookmarkAction->setEnabled(!m_bookmarkLines.isEmpty());
+    if (m_prevBookmarkAction)
+        m_prevBookmarkAction->setEnabled(!m_bookmarkLines.isEmpty());
+    if (m_readOnlyLabel && m_readOnlyMode)
+        m_readOnlyLabel->setText(QStringLiteral("只读：%1").arg(m_readOnlyReason));
 }
 
 void TextComparePage::updateEncodingActions()
@@ -1145,6 +1713,8 @@ QString TextComparePage::viewModeKey(ViewMode mode)
         return QStringLiteral("differences");
     case ViewMode::Same:
         return QStringLiteral("same");
+    case ViewMode::Conflicts:
+        return QStringLiteral("conflicts");
     case ViewMode::All:
     default:
         return QStringLiteral("all");
@@ -1157,6 +1727,8 @@ TextComparePage::ViewMode TextComparePage::viewModeFromKey(const QString &key, V
         return ViewMode::Differences;
     if (key == QLatin1String("same"))
         return ViewMode::Same;
+    if (key == QLatin1String("conflicts"))
+        return ViewMode::Conflicts;
     if (key == QLatin1String("all"))
         return ViewMode::All;
     return fallback;
@@ -1173,6 +1745,11 @@ QJsonObject TextComparePage::sessionOptions() const
     options.insert(QStringLiteral("viewMode"), viewModeKey(m_viewMode));
     options.insert(QStringLiteral("syncScroll"), m_syncScroll);
     options.insert(QStringLiteral("fontSize"), m_editorFontSize);
+    options.insert(QStringLiteral("syntaxHighlight"), m_syntaxEnabled);
+    options.insert(QStringLiteral("folding"), m_foldingEnabled);
+    options.insert(QStringLiteral("lineNumbers"), m_lineNumbersVisible);
+    options.insert(QStringLiteral("wordWrap"), m_wordWrapEnabled);
+    options.insert(QStringLiteral("showWhitespace"), m_showWhitespace);
     return options;
 }
 
@@ -1188,6 +1765,13 @@ void TextComparePage::applySessionOptions(const QJsonObject &options)
     m_leftEncodingOverride = options.value(QStringLiteral("leftEncoding")).toString();
     m_rightEncodingOverride = options.value(QStringLiteral("rightEncoding")).toString();
     m_syncScroll = options.value(QStringLiteral("syncScroll")).toBool(m_syncScroll);
+    m_syntaxEnabled = options.value(QStringLiteral("syntaxHighlight")).toBool(m_syntaxEnabled);
+    m_foldingEnabled = options.value(QStringLiteral("folding")).toBool(m_foldingEnabled);
+    m_lineNumbersVisible =
+        options.value(QStringLiteral("lineNumbers")).toBool(m_lineNumbersVisible);
+    m_wordWrapEnabled = options.value(QStringLiteral("wordWrap")).toBool(m_wordWrapEnabled);
+    m_showWhitespace =
+        options.value(QStringLiteral("showWhitespace")).toBool(m_showWhitespace);
 
     const int fontSize = options.value(QStringLiteral("fontSize")).toInt(m_editorFontSize);
     if (fontSize > 0 && fontSize != m_editorFontSize)
@@ -1198,6 +1782,8 @@ void TextComparePage::applySessionOptions(const QJsonObject &options)
 
     loadFiles(false);
     applyViewMode(mode);
+    updateDisplayOptions();
+    updateSyntaxHighlighters();
     updateViewActions();
     updateEncodingActions();
 }
@@ -1210,6 +1796,13 @@ QJsonObject TextComparePage::viewState() const
                  m_leftEditor ? m_leftEditor->verticalScrollBar()->value() : 0);
     state.insert(QStringLiteral("rightScroll"),
                  m_rightEditor ? m_rightEditor->verticalScrollBar()->value() : 0);
+
+    QList<int> bookmarkLines = m_bookmarkLines.values();
+    std::sort(bookmarkLines.begin(), bookmarkLines.end());
+    QJsonArray bookmarks;
+    for (int line : bookmarkLines)
+        bookmarks.append(line);
+    state.insert(QStringLiteral("bookmarks"), bookmarks);
     return state;
 }
 
@@ -1219,6 +1812,15 @@ void TextComparePage::applyViewState(const QJsonObject &state)
         return;
 
     m_currentSection = state.value(QStringLiteral("currentSection")).toInt(-1);
+
+    m_bookmarkLines.clear();
+    const QJsonArray bookmarks = state.value(QStringLiteral("bookmarks")).toArray();
+    for (const QJsonValue &value : bookmarks) {
+        const int line = value.toInt();
+        if (line > 0)
+            m_bookmarkLines.insert(line);
+    }
+    updateBookmarkMarkers();
 
     const int leftValue = state.value(QStringLiteral("leftScroll")).toInt(0);
     const int rightValue = state.value(QStringLiteral("rightScroll")).toInt(0);
@@ -1387,6 +1989,8 @@ void TextComparePage::setEncodingOverride(bool leftSide, const QString &encoding
 
 void TextComparePage::setEditorFontSize(int pointSize)
 {
+    if (pointSize <= 0)
+        return;
     m_editorFontSize = pointSize;
     for (CodeEditor *editor : {m_leftEditor, m_rightEditor}) {
         QFont font = editor->font();
@@ -1397,8 +2001,34 @@ void TextComparePage::setEditorFontSize(int pointSize)
     emit stateChanged();
 }
 
+void TextComparePage::setDefaultEncoding(const QString &encoding)
+{
+    const QString clean =
+        encoding == QLatin1String("自动") ? QString() : encoding.trimmed();
+    if (clean == m_defaultEncoding)
+        return;
+    m_defaultEncoding = clean;
+    if (!m_leftEncodingOverride.isEmpty() || !m_rightEncodingOverride.isEmpty())
+        return;
+    loadFiles(false);
+}
+
 void TextComparePage::toggleEditing(bool enabled)
 {
+    if (enabled && m_readOnlyMode) {
+        QMessageBox::information(
+            this, QStringLiteral("只读模式"),
+            QStringLiteral("文件为%1，已自动进入只读模式；查找与差异导航仍可使用。")
+                .arg(m_readOnlyReason));
+        if (m_editAction) {
+            const QSignalBlocker blocker(m_editAction);
+            m_editAction->setChecked(false);
+        }
+        return;
+    }
+    if (enabled && m_foldingEnabled)
+        setFoldingEnabled(false);
+
     m_editing = enabled;
     if (enabled && m_viewMode != ViewMode::All)
         applyViewMode(ViewMode::All);
@@ -1596,6 +2226,11 @@ void TextComparePage::saveEditedFiles()
 
     bool savedAny = false;
     QStringList failures;
+    QSettings policySettings;
+    const bool autoSave =
+        policySettings.value(QStringLiteral("defaults/savePolicy"), QStringLiteral("confirm"))
+            .toString()
+        == QLatin1String("auto");
     for (bool leftSide : {true, false}) {
         const bool dirty = leftSide ? m_leftDirty : m_rightDirty;
         const QString path = leftSide ? m_leftPath : m_rightPath;
@@ -1603,12 +2238,13 @@ void TextComparePage::saveEditedFiles()
             continue;
 
         const QString sideName = leftSide ? QStringLiteral("左侧") : QStringLiteral("右侧");
-        if (QMessageBox::question(
-                this, QStringLiteral("保存"),
-                QStringLiteral("保存%1的修改到：\n%2\n\n是否继续？")
-                    .arg(sideName, QDir::toNativeSeparators(path)),
-                QMessageBox::Yes | QMessageBox::No, QMessageBox::No)
-            != QMessageBox::Yes) {
+        if (!autoSave
+            && QMessageBox::question(
+                   this, QStringLiteral("保存"),
+                   QStringLiteral("保存%1的修改到：\n%2\n\n是否继续？")
+                       .arg(sideName, QDir::toNativeSeparators(path)),
+                   QMessageBox::Yes | QMessageBox::No, QMessageBox::No)
+                != QMessageBox::Yes) {
             continue;
         }
 
@@ -1649,23 +2285,29 @@ bool TextComparePage::writeSideToDisk(bool leftSide, const QString &text, QStrin
     // 编辑器按行承载文本，末尾换行不会出现在文档里；按原文件状态补回，避免保存后丢失。
     if (file.text.endsWith(QLatin1Char('\n')) && !output.endsWith(QLatin1Char('\n')))
         output.append(QLatin1Char('\n'));
-    if (file.eol == QLatin1String("PC")) {
-        output.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
-        output.replace(QStringLiteral("\n"), QStringLiteral("\r\n"));
-    } else if (file.eol == QLatin1String("Mac")) {
-        output.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
-        output.replace(QStringLiteral("\n"), QStringLiteral("\r"));
+
+    QByteArray bom;
+    if (file.raw.startsWith("\xEF\xBB\xBF"))
+        bom = QByteArray("\xEF\xBB\xBF");
+    else if (file.raw.startsWith("\xFF\xFE"))
+        bom = QByteArray("\xFF\xFE");
+    else if (file.raw.startsWith("\xFE\xFF"))
+        bom = QByteArray("\xFE\xFF");
+
+    return writeTextToPath(path, output, encoding, file.eol, bom, errorMessage);
+}
+
+bool TextComparePage::writeTextToPath(const QString &path, const QString &text,
+                                      const QString &encoding, const QString &eol,
+                                      const QByteArray &bom, QString *errorMessage)
+{
+    if (path.isEmpty()) {
+        if (errorMessage)
+            *errorMessage = QStringLiteral("路径为空，无法保存。");
+        return false;
     }
 
-    QString encodeError;
-    QByteArray bytes = TextCompareEngine::encodeText(output, encoding, &encodeError);
-    if (file.raw.startsWith("\xEF\xBB\xBF"))
-        bytes.prepend(QByteArray("\xEF\xBB\xBF"));
-    else if (file.raw.startsWith("\xFF\xFE"))
-        bytes.prepend(QByteArray("\xFF\xFE"));
-    else if (file.raw.startsWith("\xFE\xFF"))
-        bytes.prepend(QByteArray("\xFE\xFF"));
-
+    const QByteArray bytes = TextCompareEngine::encodeForWrite(text, encoding, eol, bom);
     QSaveFile out(path);
     if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
         if (errorMessage)
@@ -1803,8 +2445,298 @@ void TextComparePage::copySectionToSide(bool leftTarget, bool allSections)
 
     QString error;
     if (!writeSideToDisk(leftTarget, newText, &error)) {
-        QMessageBox::critical(this, QStringLiteral("复制区段失败"), error);
+        showErrorDialog(this, QStringLiteral("复制区段失败"), error);
         return;
     }
     reloadPreservingView();
+}
+
+QString TextComparePage::buildMergedText(bool preferLeft) const
+{
+    const QString baseText = currentText(preferLeft);
+    const QString sourceText = currentText(!preferLeft);
+    QStringList baseLines = TextCompareEngine::splitLines(baseText);
+    const QStringList sourceLines = TextCompareEngine::splitLines(sourceText);
+    const bool trailingNewline = baseText.endsWith(QLatin1Char('\n'));
+
+    // 从后往前替换，避免前面的插入影响后面的行号。
+    for (int i = m_diff.sections.size() - 1; i >= 0; --i) {
+        const DiffSection &section = m_diff.sections.at(i);
+        QVector<int> baseLineNumbers;
+        QVector<int> sourceLineNumbers;
+        for (int row = section.firstRow; row <= section.lastRow; ++row) {
+            const DiffRow &diffRow = m_diff.rows.at(row);
+            const int baseLine = preferLeft ? diffRow.leftLine : diffRow.rightLine;
+            const int sourceLine = preferLeft ? diffRow.rightLine : diffRow.leftLine;
+            if (baseLine > 0)
+                baseLineNumbers.append(baseLine);
+            if (sourceLine > 0)
+                sourceLineNumbers.append(sourceLine);
+        }
+
+        QStringList slice;
+        for (int line : sourceLineNumbers) {
+            if (line >= 1 && line <= sourceLines.size())
+                slice.append(sourceLines.at(line - 1));
+        }
+
+        int from = 0;
+        int removeCount = 0;
+        if (!baseLineNumbers.isEmpty()) {
+            from = qBound(0, baseLineNumbers.first() - 1, baseLines.size());
+            removeCount = baseLineNumbers.last() - baseLineNumbers.first() + 1;
+            removeCount = qBound(0, removeCount, baseLines.size() - from);
+        } else {
+            int insertAfter = 0;
+            for (int row = section.firstRow - 1; row >= 0; --row) {
+                const int line = preferLeft ? m_diff.rows.at(row).leftLine
+                                            : m_diff.rows.at(row).rightLine;
+                if (line > 0) {
+                    insertAfter = line;
+                    break;
+                }
+            }
+            from = qBound(0, insertAfter, baseLines.size());
+        }
+        baseLines = baseLines.mid(0, from) + slice + baseLines.mid(from + removeCount);
+    }
+
+    QString merged = baseLines.join(QLatin1Char('\n'));
+    if (trailingNewline)
+        merged.append(QLatin1Char('\n'));
+    return merged;
+}
+
+bool TextComparePage::mergeToFile(const QString &targetPath, bool preferLeft,
+                                  QString *errorMessage)
+{
+    if (!m_leftFile.ok || !m_rightFile.ok) {
+        if (errorMessage)
+            *errorMessage = QStringLiteral("两侧文件都必须存在才能合并。");
+        return false;
+    }
+    if (targetPath.trimmed().isEmpty()) {
+        if (errorMessage)
+            *errorMessage = QStringLiteral("目标路径为空。");
+        return false;
+    }
+
+    const TextFileData &base = preferLeft ? m_leftFile : m_rightFile;
+    QString encoding = base.encoding;
+    if (encoding.isEmpty())
+        encoding = QStringLiteral("UTF-8");
+    QByteArray bom;
+    if (base.raw.startsWith("\xEF\xBB\xBF"))
+        bom = QByteArray("\xEF\xBB\xBF");
+    else if (base.raw.startsWith("\xFF\xFE"))
+        bom = QByteArray("\xFF\xFE");
+    else if (base.raw.startsWith("\xFE\xFF"))
+        bom = QByteArray("\xFE\xFF");
+
+    return writeTextToPath(targetPath, buildMergedText(preferLeft), encoding, base.eol, bom,
+                           errorMessage);
+}
+
+bool TextComparePage::mergeToSide(bool leftTarget, bool preferLeft, QString *errorMessage)
+{
+    if (!m_leftFile.ok || !m_rightFile.ok) {
+        if (errorMessage)
+            *errorMessage = QStringLiteral("两侧文件都必须存在才能合并。");
+        return false;
+    }
+    return writeSideToDisk(leftTarget, buildMergedText(preferLeft), errorMessage);
+}
+
+void TextComparePage::showMergeDialog()
+{
+    if (!m_leftFile.ok || !m_rightFile.ok) {
+        QMessageBox::information(this, QStringLiteral("合并"),
+                                 QStringLiteral("两侧文件都必须存在才能合并。"));
+        return;
+    }
+
+    QDialog dialog(this);
+    dialog.setWindowTitle(QStringLiteral("合并输出"));
+    dialog.setMinimumWidth(440);
+
+    auto *layout = new QVBoxLayout(&dialog);
+    layout->setContentsMargins(10, 10, 10, 10);
+    layout->setSpacing(8);
+
+    auto *baseGroup = new QGroupBox(QStringLiteral("合并基准"), &dialog);
+    auto *baseLayout = new QVBoxLayout(baseGroup);
+    auto *keepLeft = new QRadioButton(QStringLiteral("以左侧为基准（把右侧差异写入结果）"),
+                                      baseGroup);
+    auto *keepRight = new QRadioButton(QStringLiteral("以右侧为基准（把左侧差异写入结果）"),
+                                       baseGroup);
+    keepLeft->setChecked(true);
+    baseLayout->addWidget(keepLeft);
+    baseLayout->addWidget(keepRight);
+    layout->addWidget(baseGroup);
+
+    auto *targetGroup = new QGroupBox(QStringLiteral("输出位置"), &dialog);
+    auto *targetLayout = new QVBoxLayout(targetGroup);
+    auto *toNewFile = new QRadioButton(QStringLiteral("保存为新文件…"), targetGroup);
+    auto *toLeft = new QRadioButton(QStringLiteral("覆盖左侧文件"), targetGroup);
+    auto *toRight = new QRadioButton(QStringLiteral("覆盖右侧文件"), targetGroup);
+    toNewFile->setChecked(true);
+    targetLayout->addWidget(toNewFile);
+    targetLayout->addWidget(toLeft);
+    targetLayout->addWidget(toRight);
+    layout->addWidget(targetGroup);
+
+    auto *infoLabel = new QLabel(
+        QStringLiteral("共 %1 个差异区段，其中 %2 个冲突（两侧都修改）。")
+            .arg(m_diff.sections.size())
+            .arg(conflictCount()),
+        &dialog);
+    infoLabel->setStyleSheet(QStringLiteral("color: #555;"));
+    layout->addWidget(infoLabel);
+    layout->addStretch(1);
+
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel,
+                                         &dialog);
+    layout->addWidget(buttons);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+
+    if (dialog.exec() != QDialog::Accepted)
+        return;
+
+    const bool preferLeft = keepLeft->isChecked();
+    QString error;
+
+    if (toNewFile->isChecked()) {
+        const QString basePath = preferLeft ? m_leftPath : m_rightPath;
+        const QFileInfo baseInfo(basePath);
+        const QString suggestion =
+            baseInfo.absolutePath() + QLatin1Char('/') + baseInfo.completeBaseName()
+            + QStringLiteral(".merged.") + baseInfo.suffix();
+        const QString targetPath = QFileDialog::getSaveFileName(
+            this, QStringLiteral("保存合并结果"), suggestion);
+        if (targetPath.isEmpty())
+            return;
+        if (!mergeToFile(targetPath, preferLeft, &error)) {
+            showErrorDialog(this, QStringLiteral("合并失败"), error);
+            return;
+        }
+        QMessageBox::information(this, QStringLiteral("合并完成"),
+                                 QStringLiteral("已保存合并结果：\n%1")
+                                     .arg(QDir::toNativeSeparators(targetPath)));
+        return;
+    }
+
+    const bool leftTarget = toLeft->isChecked();
+    if (m_readOnlyMode) {
+        QMessageBox::information(this, QStringLiteral("合并"),
+                                 QStringLiteral("当前处于只读模式，不能覆盖文件。"));
+        return;
+    }
+    const QString targetPath = leftTarget ? m_leftPath : m_rightPath;
+    if (QMessageBox::question(
+            this, QStringLiteral("合并"),
+            QStringLiteral("将用合并结果覆盖：\n%1\n\n是否继续？")
+                .arg(QDir::toNativeSeparators(targetPath)),
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::No)
+        != QMessageBox::Yes) {
+        return;
+    }
+    if (!mergeToSide(leftTarget, preferLeft, &error)) {
+        showErrorDialog(this, QStringLiteral("合并失败"), error);
+        return;
+    }
+    reloadPreservingView();
+}
+
+void TextComparePage::toggleBookmark()
+{
+    CodeEditor *editor = activeEditor();
+    if (!editor)
+        return;
+    const int line = editor->lineNumberForBlock(editor->textCursor().blockNumber());
+    if (line <= 0)
+        return;
+
+    if (m_bookmarkLines.contains(line))
+        m_bookmarkLines.remove(line);
+    else
+        m_bookmarkLines.insert(line);
+
+    updateBookmarkMarkers();
+    updateViewActions();
+    emit stateChanged();
+}
+
+void TextComparePage::updateBookmarkMarkers()
+{
+    const auto blocksFor = [](CodeEditor *editor, const QSet<int> &lines) {
+        QSet<int> blocks;
+        if (!editor)
+            return blocks;
+        for (int line : lines) {
+            const int block = editor->blockForLineNumber(line);
+            if (block >= 0 && editor->lineNumberForBlock(block) == line)
+                blocks.insert(block);
+        }
+        return blocks;
+    };
+
+    if (m_leftEditor)
+        m_leftEditor->setBookmarks(blocksFor(m_leftEditor, m_bookmarkLines));
+    if (m_rightEditor)
+        m_rightEditor->setBookmarks(blocksFor(m_rightEditor, m_bookmarkLines));
+}
+
+bool TextComparePage::jumpToLine(int lineNumber)
+{
+    CodeEditor *editor = activeEditor();
+    if (!editor || lineNumber <= 0)
+        return false;
+    const int block = editor->blockForLineNumber(lineNumber);
+    if (block < 0 || editor->lineNumberForBlock(block) != lineNumber)
+        return false;
+
+    const int keep = editor->verticalScrollBar()->value();
+    Q_UNUSED(keep)
+    scrollEditorToBlock(editor, block);
+    editor->setFocus();
+    return true;
+}
+
+void TextComparePage::goToBookmark(bool forward)
+{
+    if (m_bookmarkLines.isEmpty())
+        return;
+
+    CodeEditor *editor = activeEditor();
+    if (!editor)
+        return;
+
+    QList<int> lines = m_bookmarkLines.values();
+    std::sort(lines.begin(), lines.end());
+    const int current = editor->lineNumberForBlock(editor->textCursor().blockNumber());
+
+    int target = -1;
+    if (forward) {
+        for (int line : lines) {
+            if (line > current) {
+                target = line;
+                break;
+            }
+        }
+        if (target < 0)
+            target = lines.first();
+    } else {
+        for (int i = lines.size() - 1; i >= 0; --i) {
+            if (lines.at(i) < current) {
+                target = lines.at(i);
+                break;
+            }
+        }
+        if (target < 0)
+            target = lines.last();
+    }
+
+    if (target > 0 && jumpToLine(target))
+        emit stateChanged();
 }

@@ -15,6 +15,7 @@ struct SessionInfo {
     QDateTime lastOpened;
     QJsonObject options;
     QJsonObject viewState;
+    bool favorite = false;
 };
 
 class SessionStore {
@@ -24,6 +25,7 @@ public:
     bool save(const SessionInfo &info);
     bool update(const SessionInfo &info);
     bool remove(const QString &id);
+    bool setFavorite(const QString &id, bool favorite);
 
     QVector<SessionInfo> sessions() const;
     SessionInfo touch(SessionType type, const QString &leftPath, const QString &rightPath);

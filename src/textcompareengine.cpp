@@ -424,18 +424,27 @@ QByteArray TextCompareEngine::encodeText(const QString &text, const QString &enc
     if (name.isEmpty() || name == QStringLiteral("自动"))
         name = QStringLiteral("UTF-8");
 
+    const auto isAnyOf = [&name](const QStringList &aliases) {
+        for (const QString &alias : aliases) {
+            if (name.compare(alias, Qt::CaseInsensitive) == 0)
+                return true;
+        }
+        return false;
+    };
+
     QByteArray result;
     bool ok = false;
 #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
     QStringConverter::Encoding encoding = QStringConverter::Utf8;
     bool supported = true;
-    if (name == QLatin1String("UTF-8")) {
+    if (isAnyOf({QStringLiteral("UTF-8"), QStringLiteral("UTF8")})) {
         encoding = QStringConverter::Utf8;
-    } else if (name == QLatin1String("UTF-16") || name == QLatin1String("UTF-16 LE")) {
+    } else if (isAnyOf({QStringLiteral("UTF-16"), QStringLiteral("UTF-16 LE"),
+                        QStringLiteral("UTF-16LE")})) {
         encoding = QStringConverter::Utf16LE;
-    } else if (name == QLatin1String("UTF-16 BE")) {
+    } else if (isAnyOf({QStringLiteral("UTF-16 BE"), QStringLiteral("UTF-16BE")})) {
         encoding = QStringConverter::Utf16BE;
-    } else if (name == QLatin1String("Latin-1")) {
+    } else if (isAnyOf({QStringLiteral("Latin-1"), QStringLiteral("ISO-8859-1")})) {
         encoding = QStringConverter::Latin1;
     } else {
         supported = false;
@@ -460,6 +469,24 @@ QByteArray TextCompareEngine::encodeText(const QString &text, const QString &enc
             *errorMessage = QStringLiteral("编码 %1 不可用，已改用 UTF-8 保存。").arg(name);
     }
     return result;
+}
+
+QByteArray TextCompareEngine::encodeForWrite(const QString &text, const QString &encodingName,
+                                             const QString &eol, const QByteArray &bom)
+{
+    QString output = text;
+    output.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+    output.replace(QLatin1Char('\r'), QLatin1Char('\n'));
+    if (eol == QLatin1String("PC")) {
+        output.replace(QStringLiteral("\n"), QStringLiteral("\r\n"));
+    } else if (eol == QLatin1String("Mac")) {
+        output.replace(QStringLiteral("\n"), QStringLiteral("\r"));
+    }
+
+    QByteArray bytes = encodeText(output, encodingName);
+    if (!bom.isEmpty() && !bytes.startsWith(bom))
+        bytes.prepend(bom);
+    return bytes;
 }
 
 QStringList TextCompareEngine::splitLines(const QString &text)
@@ -511,17 +538,12 @@ bool TextCompareEngine::loadFile(const QString &path, const QString &encodingOve
     data->raw = file.readAll();
     file.close();
 
-    if (data->raw.size() > 100 * 1024 * 1024) {
-        data->error = QStringLiteral("文件过大（超过 100 MB）");
-        if (errorMessage)
-            *errorMessage = data->error;
-        return false;
-    }
-
     data->size = data->raw.size();
     data->modified = info.lastModified();
     data->typeName = fileTypeName(path);
     data->eol = detectEol(data->raw);
+    if (data->size > 100 * 1024 * 1024)
+        data->readOnlyReason = QStringLiteral("文件超过 100 MB");
 
     QString encoding;
     data->text = decodeBytes(data->raw, encodingOverride, &encoding);

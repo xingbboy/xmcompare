@@ -2,11 +2,13 @@
 
 #include <QFontDatabase>
 #include <QFontMetricsF>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QResizeEvent>
 #include <QScrollBar>
 #include <QTextBlock>
 #include <QTextEdit>
+#include <QTextOption>
 
 #include <algorithm>
 
@@ -122,6 +124,11 @@ void CodeEditor::lineNumberAreaPaintEvent(QPaintEvent *event)
                 painter.setPen(QColor(0x8a, 0x91, 0x99));
                 painter.drawText(0, top, m_lineNumberArea->width() - 5,
                                  fontMetrics().height(), Qt::AlignRight, QString::number(lineNumber));
+            }
+            if (m_bookmarkBlocks.contains(blockNumber)) {
+                painter.setPen(Qt::NoPen);
+                painter.setBrush(QColor(0x15, 0x65, 0xc0));
+                painter.drawEllipse(QPoint(4, top + fontMetrics().height() / 2), 3, 3);
             }
         }
 
@@ -267,6 +274,38 @@ void CodeEditor::clearDiffHighlights()
     m_lineNumberArea->update();
 }
 
+void CodeEditor::setLineNumbersVisible(bool visible)
+{
+    if (m_lineNumbersVisible == visible)
+        return;
+    m_lineNumbersVisible = visible;
+    m_lineNumberArea->setVisible(visible);
+    updateLineNumberAreaWidth();
+}
+
+void CodeEditor::setShowWhitespace(bool enabled)
+{
+    if (m_showWhitespace == enabled)
+        return;
+    m_showWhitespace = enabled;
+
+    QTextOption option = document()->defaultTextOption();
+    QTextOption::Flags flags = option.flags();
+    if (enabled)
+        flags |= QTextOption::ShowTabsAndSpaces;
+    else
+        flags &= ~QTextOption::ShowTabsAndSpaces;
+    option.setFlags(flags);
+    document()->setDefaultTextOption(option);
+    viewport()->update();
+}
+
+void CodeEditor::setBookmarks(const QSet<int> &blocks)
+{
+    m_bookmarkBlocks = blocks;
+    m_lineNumberArea->update();
+}
+
 void CodeEditor::setMonoFontFamily(const QString &family)
 {
     if (family.isEmpty() || family == m_fontFamily)
@@ -293,9 +332,16 @@ void CodeEditor::resizeEvent(QResizeEvent *event)
     m_lineNumberArea->setGeometry(QRect(cr.left(), cr.top(), lineNumberAreaWidth(), cr.height()));
 }
 
+void CodeEditor::mouseDoubleClickEvent(QMouseEvent *event)
+{
+    const int blockNumber = cursorForPosition(event->pos()).blockNumber();
+    QPlainTextEdit::mouseDoubleClickEvent(event);
+    emit blockDoubleClicked(blockNumber);
+}
+
 void CodeEditor::updateLineNumberAreaWidth()
 {
-    setViewportMargins(lineNumberAreaWidth(), 0, 0, 0);
+    setViewportMargins(m_lineNumbersVisible ? lineNumberAreaWidth() : 0, 0, 0, 0);
 }
 
 void CodeEditor::updateLineNumberArea(const QRect &rect, int dy)

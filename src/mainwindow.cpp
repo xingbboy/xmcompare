@@ -7,21 +7,36 @@
 #include "textcomparepage.h"
 
 #include <QAction>
+#include <QActionGroup>
 #include <QApplication>
+#include <QCheckBox>
 #include <QCloseEvent>
+#include <QComboBox>
 #include <QDesktopServices>
+#include <QDialog>
+#include <QDialogButtonBox>
 #include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QFormLayout>
+#include <QGroupBox>
+#include <QInputDialog>
 #include <QKeySequence>
+#include <QLabel>
 #include <QMenuBar>
 #include <QMessageBox>
+#include <QRadioButton>
 #include <QSettings>
+#include <QSignalBlocker>
+#include <QSpinBox>
 #include <QStackedWidget>
 #include <QTabBar>
 #include <QTabWidget>
 #include <QTimer>
 #include <QUrl>
+#include <QVBoxLayout>
+
+#include <exception>
 
 #include <algorithm>
 
@@ -36,8 +51,11 @@ MainWindow::MainWindow(QWidget *parent)
     buildUi();
     buildMenus();
     wireHomePage();
+    loadViewSettings();
     loadRecentPaths();
     refreshHomeSessions();
+    m_home->setSessionSortByName(m_sessionSortByName);
+    m_home->setSidebarVisible(m_sessionPanelVisible);
 
     m_saveTimer = new QTimer(this);
     m_saveTimer->setSingleShot(true);
@@ -165,20 +183,87 @@ void MainWindow::buildMenus()
     });
 
     QMenu *viewMenu = bar->addMenu(QStringLiteral("视图(&V)"));
+
+    m_toolBarAction = viewMenu->addAction(QStringLiteral("工具栏(&T)"));
+    m_toolBarAction->setCheckable(true);
+    m_toolBarAction->setChecked(m_toolBarVisible);
+    connect(m_toolBarAction, &QAction::toggled, this, &MainWindow::setToolBarVisible);
+
+    m_statusBarAction = viewMenu->addAction(QStringLiteral("状态栏(&U)"));
+    m_statusBarAction->setCheckable(true);
+    m_statusBarAction->setChecked(m_statusBarVisible);
+    connect(m_statusBarAction, &QAction::toggled, this, &MainWindow::setStatusBarVisible);
+
+    m_sessionPanelAction = viewMenu->addAction(QStringLiteral("会话面板(&P)"));
+    m_sessionPanelAction->setCheckable(true);
+    m_sessionPanelAction->setChecked(m_sessionPanelVisible);
+    connect(m_sessionPanelAction, &QAction::toggled, this, [this](bool checked) {
+        m_sessionPanelVisible = checked;
+        if (m_home)
+            m_home->setSidebarVisible(checked);
+        saveViewSettings();
+    });
+
+    viewMenu->addSeparator();
+
+    QMenu *iconMenu = viewMenu->addMenu(QStringLiteral("图标大小"));
+    auto *iconGroup = new QActionGroup(this);
+    iconGroup->setExclusive(true);
+    m_iconGroup = iconGroup;
+    for (int size : {16, 24, 32}) {
+        QAction *action = iconMenu->addAction(QStringLiteral("%1 像素").arg(size));
+        action->setCheckable(true);
+        action->setData(size);
+        action->setChecked(m_iconSize == size);
+        iconGroup->addAction(action);
+        connect(action, &QAction::triggered, this, [this, size]() { setIconSize(size); });
+    }
+
+    QMenu *fontMenu = viewMenu->addMenu(QStringLiteral("字号"));
+    auto *fontGroup = new QActionGroup(this);
+    fontGroup->setExclusive(true);
+    m_fontGroup = fontGroup;
+    for (int size : {8, 9, 10, 11, 12, 14}) {
+        QAction *action = fontMenu->addAction(QStringLiteral("%1 磅").arg(size));
+        action->setCheckable(true);
+        action->setData(size);
+        action->setChecked(m_uiFontSize == size);
+        fontGroup->addAction(action);
+        connect(action, &QAction::triggered, this, [this, size]() { setUiFontSize(size); });
+    }
+
+    viewMenu->addSeparator();
+    m_syntaxAction = viewMenu->addAction(QStringLiteral("语法着色(&G)"));
+    m_syntaxAction->setCheckable(true);
+    m_syntaxAction->setChecked(m_syntaxEnabled);
+    connect(m_syntaxAction, &QAction::toggled, this,
+            &MainWindow::setSyntaxHighlightEnabled);
+
     m_homeAction = viewMenu->addAction(makeIcon(IconKind::Home), QStringLiteral("主页(&H)"));
     m_homeAction->setShortcut(QKeySequence(QStringLiteral("Alt+Home")));
     connect(m_homeAction, &QAction::triggered, this, &MainWindow::goHome);
 
     QMenu *toolsMenu = bar->addMenu(QStringLiteral("工具(&T)"));
-    QAction *clearSessions = toolsMenu->addAction(QStringLiteral("清空会话记录…"));
+    QAction *options = toolsMenu->addAction(makeIcon(IconKind::Settings),
+                                            QStringLiteral("选项…(&O)"));
+    connect(options, &QAction::triggered, this, &MainWindow::showOptionsDialog);
+    toolsMenu->addSeparator();
+    QAction *clearSessions = toolsMenu->addAction(QStringLiteral("打开会话目录"));
     connect(clearSessions, &QAction::triggered, this, [this]() {
+        const QString directory = SessionStore::sessionsDirectory();
+        QDir().mkpath(directory);
+        QDesktopServices::openUrl(QUrl::fromLocalFile(directory));
+    });
+    QAction *clearHistory = toolsMenu->addAction(QStringLiteral("清空会话记录…"));
+    connect(clearHistory, &QAction::triggered, this, [this]() {
         if (m_store.sessions().isEmpty()) {
             QMessageBox::information(this, QStringLiteral("会话"),
                                      QStringLiteral("当前没有历史会话记录。"));
             return;
         }
         if (QMessageBox::question(this, QStringLiteral("清空会话记录"),
-                                  QStringLiteral("清空全部历史会话记录？\n不会删除磁盘上的文件。"),
+                                  QStringLiteral("清空全部历史会话记录？\n不会删除磁盘上的文件。\n"
+                                                 "收藏的会话也会一起清除。"),
                                   QMessageBox::Yes | QMessageBox::No, QMessageBox::No)
             != QMessageBox::Yes) {
             return;
@@ -190,35 +275,13 @@ void MainWindow::buildMenus()
         }
         refreshHomeSessions();
     });
-    toolsMenu->addSeparator();
-    QAction *openConfig = toolsMenu->addAction(QStringLiteral("打开会话目录"));
-    connect(openConfig, &QAction::triggered, this, [this]() {
-        const QString directory = SessionStore::sessionsDirectory();
-        QDir().mkpath(directory);
-        QDesktopServices::openUrl(QUrl::fromLocalFile(directory));
-    });
 
     QMenu *helpMenu = bar->addMenu(QStringLiteral("帮助(&H)"));
-    QAction *shortcuts = helpMenu->addAction(QStringLiteral("快捷键"));
-    connect(shortcuts, &QAction::triggered, this, [this]() {
-        QMessageBox::information(
-            this, QStringLiteral("快捷键"),
-            QStringLiteral("Ctrl+Shift+F  新建文件夹比较\n"
-                           "Ctrl+Shift+T  新建文本比较\n"
-                           "Ctrl+W        关闭当前会话\n"
-                           "Ctrl+Shift+X  交换左右\n"
-                           "F5            刷新比较\n"
-                           "Ctrl+F / F3   查找\n"
-                           "Alt+Home      返回主页"));
-    });
-    QAction *about = helpMenu->addAction(QStringLiteral("关于 XmCompare"));
-    connect(about, &QAction::triggered, this, [this]() {
-        QMessageBox::about(
-            this, QStringLiteral("关于 XmCompare"),
-            QStringLiteral("<b>XmCompare 1.0</b><br><br>"
-                           "Windows 桌面端文件比较工具（C++ / Qt）。<br>"
-                           "本版本支持文件夹比较与文本比较。"));
-    });
+    QAction *shortcuts = helpMenu->addAction(QStringLiteral("快捷键一览(&K)"));
+    shortcuts->setShortcut(QKeySequence(QStringLiteral("F1")));
+    connect(shortcuts, &QAction::triggered, this, &MainWindow::showShortcutsDialog);
+    QAction *about = helpMenu->addAction(QStringLiteral("关于 XmCompare(&A)"));
+    connect(about, &QAction::triggered, this, &MainWindow::showAboutDialog);
 }
 
 void MainWindow::wireHomePage()
@@ -241,6 +304,11 @@ void MainWindow::wireHomePage()
         if (m_store.remove(id))
             refreshHomeSessions();
     });
+    connect(m_home, &HomePage::favoriteSessionRequested, this,
+            [this](const QString &id, bool favorite) {
+                if (m_store.setFavorite(id, favorite))
+                    refreshHomeSessions();
+            });
 }
 
 ComparePage *MainWindow::addComparePage(ComparePage *page, bool activate)
@@ -273,6 +341,7 @@ ComparePage *MainWindow::addComparePage(ComparePage *page, bool activate)
         m_stack->setCurrentWidget(m_tabs);
     }
 
+    applyViewSettingsToPage(page);
     handlePathsChanged(page, page->leftPath(), page->rightPath());
     rememberRecentPaths(page->leftPath(), page->rightPath());
     updateWindowTitle();
@@ -306,15 +375,30 @@ void MainWindow::openSessionInternal(SessionType type, const QString &left, cons
     }
 
     ComparePage *page = nullptr;
-    if (type == SessionType::Folder)
-        page = new FolderComparePage(leftPath, rightPath, m_tabs);
-    else
-        page = new TextComparePage(leftPath, rightPath, m_tabs);
+    try {
+        if (type == SessionType::Folder)
+            page = new FolderComparePage(leftPath, rightPath, m_tabs);
+        else
+            page = new TextComparePage(leftPath, rightPath, m_tabs);
 
-    if (record)
-        applySessionRecord(page, *record);
-
-    addComparePage(page, true);
+        addComparePage(page, true);
+        if (record)
+            applySessionRecord(page, *record);
+    } catch (const std::exception &exception) {
+        if (page) {
+            delete page;
+            page = nullptr;
+        }
+        showErrorDialog(this, QStringLiteral("打开会话"),
+                        QString::fromUtf8(exception.what()));
+    } catch (...) {
+        if (page) {
+            delete page;
+            page = nullptr;
+        }
+        showErrorDialog(this, QStringLiteral("打开会话"),
+                        QStringLiteral("打开会话时发生未知错误"));
+    }
 }
 
 void MainWindow::applySessionRecord(ComparePage *page, const SessionInfo &info)
@@ -531,7 +615,7 @@ void MainWindow::loadRecentPaths()
     m_recentRight = settings.value(QStringLiteral("right")).toStringList();
     settings.endGroup();
     for (QStringList *list : {&m_recentLeft, &m_recentRight}) {
-        while (list->size() > 10)
+        while (list->size() > recentPathLimit())
             list->removeLast();
     }
     if (m_home)
@@ -540,7 +624,7 @@ void MainWindow::loadRecentPaths()
 
 void MainWindow::rememberRecentPaths(const QString &left, const QString &right)
 {
-    const auto remember = [](QStringList &list, const QString &path) {
+    const auto remember = [this](QStringList &list, const QString &path) {
         const QString clean = QDir::cleanPath(path.trimmed());
         if (clean.isEmpty())
             return false;
@@ -549,7 +633,7 @@ void MainWindow::rememberRecentPaths(const QString &left, const QString &right)
                 list.removeAt(i);
         }
         list.prepend(clean);
-        while (list.size() > 10)
+        while (list.size() > recentPathLimit())
             list.removeLast();
         return true;
     };
@@ -604,6 +688,351 @@ void MainWindow::updateMenuState()
         m_findAction->setEnabled(page && page->supportsFind());
     if (m_findNextAction)
         m_findNextAction->setEnabled(page && page->supportsFind());
+}
+
+void MainWindow::loadViewSettings()
+{
+    QSettings settings;
+    settings.beginGroup(QStringLiteral("view"));
+    m_toolBarVisible = settings.value(QStringLiteral("toolBar"), true).toBool();
+    m_statusBarVisible = settings.value(QStringLiteral("statusBar"), true).toBool();
+    m_sessionPanelVisible = settings.value(QStringLiteral("sessionPanel"), true).toBool();
+    m_syntaxEnabled = settings.value(QStringLiteral("syntaxHighlight"), true).toBool();
+    m_sessionSortByName = settings.value(QStringLiteral("sessionSortByName"), false).toBool();
+    m_iconSize = settings.value(QStringLiteral("iconSize"), 24).toInt();
+    m_uiFontSize = qBound(8, settings.value(QStringLiteral("uiFontSize"), 9).toInt(), 14);
+    settings.endGroup();
+
+    if (m_iconSize != 16 && m_iconSize != 24 && m_iconSize != 32)
+        m_iconSize = 24;
+
+    if (m_toolBarAction) {
+        const QSignalBlocker blocker(m_toolBarAction);
+        m_toolBarAction->setChecked(m_toolBarVisible);
+    }
+    if (m_statusBarAction) {
+        const QSignalBlocker blocker(m_statusBarAction);
+        m_statusBarAction->setChecked(m_statusBarVisible);
+    }
+    if (m_sessionPanelAction) {
+        const QSignalBlocker blocker(m_sessionPanelAction);
+        m_sessionPanelAction->setChecked(m_sessionPanelVisible);
+    }
+    if (m_syntaxAction) {
+        const QSignalBlocker blocker(m_syntaxAction);
+        m_syntaxAction->setChecked(m_syntaxEnabled);
+    }
+    if (m_iconGroup) {
+        for (QAction *action : m_iconGroup->actions()) {
+            const QSignalBlocker blocker(action);
+            action->setChecked(action->data().toInt() == m_iconSize);
+        }
+    }
+    if (m_fontGroup) {
+        for (QAction *action : m_fontGroup->actions()) {
+            const QSignalBlocker blocker(action);
+            action->setChecked(action->data().toInt() == m_uiFontSize);
+        }
+    }
+
+    applyViewSettingsToAllPages();
+}
+
+void MainWindow::saveViewSettings()
+{
+    QSettings settings;
+    settings.beginGroup(QStringLiteral("view"));
+    settings.setValue(QStringLiteral("toolBar"), m_toolBarVisible);
+    settings.setValue(QStringLiteral("statusBar"), m_statusBarVisible);
+    settings.setValue(QStringLiteral("sessionPanel"), m_sessionPanelVisible);
+    settings.setValue(QStringLiteral("syntaxHighlight"), m_syntaxEnabled);
+    settings.setValue(QStringLiteral("sessionSortByName"), m_sessionSortByName);
+    settings.setValue(QStringLiteral("iconSize"), m_iconSize);
+    settings.setValue(QStringLiteral("uiFontSize"), m_uiFontSize);
+    settings.endGroup();
+    settings.sync();
+}
+
+void MainWindow::applyViewSettingsToPage(ComparePage *page)
+{
+    if (!page)
+        return;
+    page->setToolBarVisible(m_toolBarVisible);
+    page->setStatusBarVisible(m_statusBarVisible);
+    page->setToolBarIconSize(m_iconSize);
+    page->setEditorFontSize(m_uiFontSize);
+    if (page->supportsSyntaxHighlight())
+        page->setSyntaxHighlightEnabled(m_syntaxEnabled);
+}
+
+void MainWindow::applyViewSettingsToAllPages()
+{
+    if (!m_tabs)
+        return;
+    for (int i = 0; i < m_tabs->count(); ++i)
+        applyViewSettingsToPage(qobject_cast<ComparePage *>(m_tabs->widget(i)));
+}
+
+void MainWindow::setToolBarVisible(bool visible)
+{
+    m_toolBarVisible = visible;
+    for (int i = 0; m_tabs && i < m_tabs->count(); ++i) {
+        if (auto *page = qobject_cast<ComparePage *>(m_tabs->widget(i)))
+            page->setToolBarVisible(visible);
+    }
+    saveViewSettings();
+}
+
+void MainWindow::setStatusBarVisible(bool visible)
+{
+    m_statusBarVisible = visible;
+    for (int i = 0; m_tabs && i < m_tabs->count(); ++i) {
+        if (auto *page = qobject_cast<ComparePage *>(m_tabs->widget(i)))
+            page->setStatusBarVisible(visible);
+    }
+    saveViewSettings();
+}
+
+void MainWindow::setIconSize(int size)
+{
+    if (size <= 0)
+        return;
+    m_iconSize = size;
+    if (m_iconGroup) {
+        for (QAction *action : m_iconGroup->actions()) {
+            const QSignalBlocker blocker(action);
+            action->setChecked(action->data().toInt() == size);
+        }
+    }
+    for (int i = 0; m_tabs && i < m_tabs->count(); ++i) {
+        if (auto *page = qobject_cast<ComparePage *>(m_tabs->widget(i)))
+            page->setToolBarIconSize(size);
+    }
+    saveViewSettings();
+}
+
+void MainWindow::setUiFontSize(int pointSize)
+{
+    m_uiFontSize = qBound(8, pointSize, 14);
+    if (m_fontGroup) {
+        for (QAction *action : m_fontGroup->actions()) {
+            const QSignalBlocker blocker(action);
+            action->setChecked(action->data().toInt() == m_uiFontSize);
+        }
+    }
+    saveViewSettings();
+    if (qApp)
+        applyAppStyle(*qApp);
+    for (int i = 0; m_tabs && i < m_tabs->count(); ++i) {
+        if (auto *page = qobject_cast<ComparePage *>(m_tabs->widget(i)))
+            page->setEditorFontSize(m_uiFontSize);
+    }
+}
+
+void MainWindow::setSyntaxHighlightEnabled(bool enabled)
+{
+    m_syntaxEnabled = enabled;
+    if (m_syntaxAction && m_syntaxAction->isChecked() != enabled) {
+        const QSignalBlocker blocker(m_syntaxAction);
+        m_syntaxAction->setChecked(enabled);
+    }
+    for (int i = 0; m_tabs && i < m_tabs->count(); ++i) {
+        if (auto *page = qobject_cast<ComparePage *>(m_tabs->widget(i));
+            page && page->supportsSyntaxHighlight()) {
+            page->setSyntaxHighlightEnabled(enabled);
+        }
+    }
+    saveViewSettings();
+}
+
+void MainWindow::setSessionSortByName(bool byName)
+{
+    m_sessionSortByName = byName;
+    if (m_home)
+        m_home->setSessionSortByName(byName);
+    saveViewSettings();
+}
+
+int MainWindow::recentPathLimit() const
+{
+    QSettings settings;
+    return qBound(5, settings.value(QStringLiteral("defaults/recentPathCount"), 10).toInt(), 30);
+}
+
+int MainWindow::defaultTimestampTolerance() const
+{
+    QSettings settings;
+    return qBound(0,
+                  settings.value(QStringLiteral("defaults/timestampToleranceSeconds"), 2).toInt(),
+                  86400);
+}
+
+bool MainWindow::defaultFolderContentMode() const
+{
+    QSettings settings;
+    return settings.value(QStringLiteral("defaults/folderContentMode"), false).toBool();
+}
+
+QString MainWindow::defaultEncoding() const
+{
+    QSettings settings;
+    const QString value = settings.value(QStringLiteral("defaults/defaultEncoding")).toString();
+    return value == QLatin1String("自动") ? QString() : value;
+}
+
+bool MainWindow::autoSaveWithoutConfirm() const
+{
+    QSettings settings;
+    return settings.value(QStringLiteral("defaults/savePolicy"), QStringLiteral("confirm"))
+               .toString()
+        == QLatin1String("auto");
+}
+
+void MainWindow::showOptionsDialog()
+{
+    QDialog dialog(this);
+    dialog.setWindowTitle(QStringLiteral("选项"));
+    dialog.setMinimumWidth(440);
+
+    auto *layout = new QVBoxLayout(&dialog);
+    layout->setContentsMargins(10, 10, 10, 10);
+    layout->setSpacing(8);
+
+    auto *folderGroup = new QGroupBox(QStringLiteral("文件夹比较默认值"), &dialog);
+    auto *folderForm = new QFormLayout(folderGroup);
+    auto *contentCombo = new QComboBox(folderGroup);
+    contentCombo->addItem(QStringLiteral("快速比较（大小 + 时间戳）"), 0);
+    contentCombo->addItem(QStringLiteral("逐字节比较内容"), 1);
+    contentCombo->setCurrentIndex(defaultFolderContentMode() ? 1 : 0);
+    folderForm->addRow(QStringLiteral("默认比较方式"), contentCombo);
+
+    auto *toleranceSpin = new QSpinBox(folderGroup);
+    toleranceSpin->setRange(0, 86400);
+    toleranceSpin->setSuffix(QStringLiteral(" 秒"));
+    toleranceSpin->setValue(defaultTimestampTolerance());
+    folderForm->addRow(QStringLiteral("时间容差"), toleranceSpin);
+    layout->addWidget(folderGroup);
+
+    auto *textGroup = new QGroupBox(QStringLiteral("文本比较默认值"), &dialog);
+    auto *textForm = new QFormLayout(textGroup);
+    auto *encodingCombo = new QComboBox(textGroup);
+    encodingCombo->addItems({QStringLiteral("自动"), QStringLiteral("UTF-8"),
+                             QStringLiteral("GB18030"), QStringLiteral("Latin-1")});
+    const QString currentEncoding = defaultEncoding();
+    encodingCombo->setCurrentText(currentEncoding.isEmpty() ? QStringLiteral("自动")
+                                                           : currentEncoding);
+    textForm->addRow(QStringLiteral("默认编码"), encodingCombo);
+
+    auto *saveCombo = new QComboBox(textGroup);
+    saveCombo->addItem(QStringLiteral("保存前逐侧确认"), QStringLiteral("confirm"));
+    saveCombo->addItem(QStringLiteral("直接保存（不确认）"), QStringLiteral("auto"));
+    saveCombo->setCurrentIndex(autoSaveWithoutConfirm() ? 1 : 0);
+    textForm->addRow(QStringLiteral("编辑保存策略"), saveCombo);
+    layout->addWidget(textGroup);
+
+    auto *recentGroup = new QGroupBox(QStringLiteral("最近路径"), &dialog);
+    auto *recentForm = new QFormLayout(recentGroup);
+    auto *recentSpin = new QSpinBox(recentGroup);
+    recentSpin->setRange(5, 30);
+    recentSpin->setSuffix(QStringLiteral(" 条"));
+    recentSpin->setValue(recentPathLimit());
+    recentForm->addRow(QStringLiteral("主页记录条数"), recentSpin);
+    layout->addWidget(recentGroup);
+
+    layout->addStretch(1);
+
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel,
+                                         &dialog);
+    layout->addWidget(buttons);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+
+    if (dialog.exec() != QDialog::Accepted)
+        return;
+
+    const bool compareContents = contentCombo->currentData().toInt() == 1;
+    const QString encoding = encodingCombo->currentText() == QStringLiteral("自动")
+        ? QString()
+        : encodingCombo->currentText();
+    const QString savePolicy = saveCombo->currentData().toString();
+
+    QSettings settings;
+    settings.beginGroup(QStringLiteral("defaults"));
+    settings.setValue(QStringLiteral("folderContentMode"), compareContents);
+    settings.setValue(QStringLiteral("timestampToleranceSeconds"), toleranceSpin->value());
+    settings.setValue(QStringLiteral("defaultEncoding"), encoding);
+    settings.setValue(QStringLiteral("savePolicy"), savePolicy);
+    settings.setValue(QStringLiteral("recentPathCount"), recentSpin->value());
+    settings.endGroup();
+    settings.sync();
+
+    // 即时生效：更新已打开的比较页。
+    for (int i = 0; m_tabs && i < m_tabs->count(); ++i) {
+        QWidget *widget = m_tabs->widget(i);
+        if (auto *folderPage = qobject_cast<FolderComparePage *>(widget)) {
+            FolderCompareOptions options = folderPage->compareOptions();
+            options.compareContents = compareContents;
+            options.timestampToleranceSeconds = toleranceSpin->value();
+            folderPage->setCompareOptions(options);
+        } else if (auto *textPage = qobject_cast<TextComparePage *>(widget)) {
+            textPage->setDefaultEncoding(encoding);
+        }
+    }
+
+    for (QStringList *list : {&m_recentLeft, &m_recentRight}) {
+        while (list->size() > recentPathLimit())
+            list->removeLast();
+    }
+    saveRecentPaths();
+    if (m_home)
+        m_home->setRecentPaths(m_recentLeft, m_recentRight);
+}
+
+void MainWindow::showShortcutsDialog()
+{
+    QMessageBox box(this);
+    box.setWindowTitle(QStringLiteral("快捷键一览"));
+    box.setIcon(QMessageBox::Information);
+    box.setText(QStringLiteral("XmCompare 快捷键"));
+    box.setInformativeText(
+        QStringLiteral("会话\n"
+                       "  Ctrl+Shift+F    新建文件夹比较\n"
+                       "  Ctrl+Shift+T    新建文本比较\n"
+                       "  Ctrl+W          关闭当前会话\n"
+                       "  Ctrl+Q          退出\n\n"
+                       "比较\n"
+                       "  F5              刷新比较\n"
+                       "  Ctrl+Shift+X    交换左右\n"
+                       "  Alt+↓ / Alt+↑   下一个 / 上一个差异区段\n"
+                       "  F2              切换书签\n"
+                       "  Shift+F2        下一个书签\n"
+                       "  Ctrl+Shift+F2   上一个书签\n"
+                       "  Delete          删除所选条目（文件夹比较）\n\n"
+                       "查找与编辑\n"
+                       "  Ctrl+F          查找\n"
+                       "  F3              查找下一个\n"
+                       "  Esc             关闭查找条\n"
+                       "  Ctrl+S          保存修改（文本比较编辑模式）\n\n"
+                       "视图\n"
+                       "  Alt+Home        返回主页\n"
+                       "  F1              快捷键一览"));
+    box.exec();
+}
+
+void MainWindow::showAboutDialog()
+{
+    QMessageBox::about(
+        this, QStringLiteral("关于 XmCompare"),
+        QStringLiteral("<b>XmCompare %1</b><br><br>"
+                       "Windows 桌面端文件比较工具（C++ / Qt），"
+                       "以会话方式管理文件夹比较与文本比较。<br><br>"
+                       "构建时间：%2<br>"
+                       "Qt 编译版本：%3<br>"
+                       "Qt 运行时版本：%4<br><br>"
+                       "本版本支持文件夹比较与文本比较。")
+            .arg(QApplication::applicationVersion(),
+                 QStringLiteral(__DATE__ " " __TIME__), QStringLiteral(QT_VERSION_STR),
+                 QString::fromLatin1(qVersion())));
 }
 
 void MainWindow::closeEvent(QCloseEvent *event)

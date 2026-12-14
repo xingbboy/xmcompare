@@ -4,11 +4,31 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QMap>
+#include <QRegularExpression>
 #include <QSet>
+
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+#include <QStringConverter>
+#else
+#include <QTextCodec>
+#endif
+
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#endif
 
 #include <algorithm>
 
 namespace {
+
+#ifdef Q_OS_WIN
+constexpr int kMaxPathLength = 259;
+#else
+constexpr int kMaxPathLength = 4095;
+#endif
+
+constexpr int kMaxIssues = 500;
+constexpr qint64 kMaxDecodedCompareSize = 32 * 1024 * 1024;
 
 FolderEntry makeEntry(const QFileInfo &info)
 {
@@ -23,6 +43,8 @@ FolderEntry makeEntry(const QFileInfo &info)
     entry.isSymLink = info.isSymbolicLink();
     entry.size = info.isDir() ? 0 : info.size();
     entry.modified = info.lastModified();
+    entry.cloudPlaceholder = !info.isDir()
+        && FolderCompareEngine::isCloudPlaceholderFile(entry.path);
     return entry;
 }
 
@@ -52,6 +74,119 @@ bool sameFileContent(const QString &leftPath, const QString &rightPath)
     return true;
 }
 
+bool decodeWithCodec(const QByteArray &data, const QByteArray &codecName, QString *out)
+{
+    QString text;
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+    QStringDecoder decoder(codecName.constData());
+    if (!decoder.isValid())
+        return false;
+    text = decoder.decode(data);
+    if (decoder.hasError())
+        return false;
+#else
+    QTextCodec *codec = QTextCodec::codecForName(codecName);
+    if (!codec)
+        return false;
+    QTextCodec::ConverterState state;
+    text = codec->toUnicode(data.constData(), data.size(), &state);
+    if (state.invalidChars > 0)
+        return false;
+#endif
+    if (!text.isEmpty() && text.at(0) == QChar(0xfeff))
+        text.remove(0, 1);
+    *out = text;
+    return true;
+}
+
+// 编码无关比较：按 BOM 或最常见的编码解码成文本后比较，再做行尾归一化。
+QString decodeForCompare(const QByteArray &raw, bool *decoded)
+{
+    *decoded = false;
+    QString text;
+    if (raw.startsWith("\xEF\xBB\xBF")) {
+        if (decodeWithCodec(raw.mid(3), QByteArrayLiteral("UTF-8"), &text)) {
+            *decoded = true;
+            return text;
+        }
+    }
+    if (raw.startsWith("\xFF\xFE")) {
+        if (decodeWithCodec(raw.mid(2), QByteArrayLiteral("UTF-16LE"), &text)) {
+            *decoded = true;
+            return text;
+        }
+    }
+    if (raw.startsWith("\xFE\xFF")) {
+        if (decodeWithCodec(raw.mid(2), QByteArrayLiteral("UTF-16BE"), &text)) {
+            *decoded = true;
+            return text;
+        }
+    }
+    if (decodeWithCodec(raw, QByteArrayLiteral("UTF-8"), &text)) {
+        *decoded = true;
+        return text;
+    }
+    if (decodeWithCodec(raw, QByteArrayLiteral("GB18030"), &text)) {
+        *decoded = true;
+        return text;
+    }
+    *decoded = true;
+    return QString::fromLatin1(raw);
+}
+
+QString normalizeLineEndings(const QString &text)
+{
+    QString value = text;
+    value.replace(QLatin1String("\r\n"), QLatin1String("\n"));
+    value.replace(QLatin1Char('\r'), QLatin1Char('\n'));
+    return value;
+}
+
+bool sameFileTextContent(const QString &leftPath, const QString &rightPath)
+{
+    QFile leftFile(leftPath);
+    QFile rightFile(rightPath);
+    if (!leftFile.open(QIODevice::ReadOnly) || !rightFile.open(QIODevice::ReadOnly))
+        return false;
+    if (leftFile.size() > kMaxDecodedCompareSize || rightFile.size() > kMaxDecodedCompareSize)
+        return sameFileContent(leftPath, rightPath);
+
+    const QByteArray leftRaw = leftFile.readAll();
+    const QByteArray rightRaw = rightFile.readAll();
+    // UTF-16 文本天然含 NUL 字节，只有“无 BOM 且含 NUL”才按二进制处理。
+    const auto hasBom = [](const QByteArray &raw) {
+        return raw.startsWith("\xEF\xBB\xBF") || raw.startsWith("\xFF\xFE")
+            || raw.startsWith("\xFE\xFF");
+    };
+    if ((!hasBom(leftRaw) && leftRaw.indexOf('\0') >= 0)
+        || (!hasBom(rightRaw) && rightRaw.indexOf('\0') >= 0)) {
+        return sameFileContent(leftPath, rightPath);
+    }
+
+    bool leftDecoded = false;
+    bool rightDecoded = false;
+    const QString leftText = decodeForCompare(leftRaw, &leftDecoded);
+    const QString rightText = decodeForCompare(rightRaw, &rightDecoded);
+    if (!leftDecoded || !rightDecoded)
+        return sameFileContent(leftPath, rightPath);
+    return normalizeLineEndings(leftText) == normalizeLineEndings(rightText);
+}
+
+QStringList splitPatterns(const QStringList &patterns)
+{
+    QStringList result;
+    for (const QString &pattern : patterns) {
+        const QStringList parts = pattern.split(QRegularExpression(QStringLiteral("[;|]")),
+                                                Qt::SkipEmptyParts);
+        for (const QString &part : parts) {
+            const QString clean = part.trimmed();
+            if (!clean.isEmpty())
+                result.append(clean);
+        }
+    }
+    return result;
+}
+
 } // namespace
 
 FolderCompareEngine::FolderCompareEngine() = default;
@@ -66,19 +201,107 @@ FolderCompareOptions FolderCompareEngine::options() const
     return m_options;
 }
 
-bool FolderCompareEngine::compare(const QString &leftDir, const QString &rightDir, QString *errorMessage)
+void FolderCompareEngine::clearCache()
+{
+    m_cache.clear();
+    m_cacheHits = 0;
+    m_cacheMisses = 0;
+}
+
+bool FolderCompareEngine::isCloudPlaceholderFile(const QString &path)
+{
+#ifdef Q_OS_WIN
+    const QString native = QDir::toNativeSeparators(path);
+    const DWORD attributes = GetFileAttributesW(
+        reinterpret_cast<const wchar_t *>(native.utf16()));
+    if (attributes == INVALID_FILE_ATTRIBUTES)
+        return false;
+    constexpr DWORD kRecallOnDataAccess = 0x00400000;
+    constexpr DWORD kRecallOnOpen = 0x00040000;
+    constexpr DWORD kOffline = 0x00001000;
+    return (attributes & (kRecallOnDataAccess | kRecallOnOpen | kOffline)) != 0;
+#else
+    Q_UNUSED(path)
+    return false;
+#endif
+}
+
+QString FolderCompareEngine::normalizedPattern(const QString &pattern)
+{
+    QString value = pattern.trimmed();
+    if (value.isEmpty() || value == QLatin1String("*") || value == QLatin1String("*.*"))
+        return QString();
+    if (!value.contains(QLatin1Char('*')) && !value.contains(QLatin1Char('?')))
+        value = QLatin1Char('*') + value + QLatin1Char('*');
+    return value;
+}
+
+bool FolderCompareEngine::nameMatchesAnyPattern(const QString &name, const QStringList &patterns)
+{
+    const QStringList list = splitPatterns(patterns);
+    if (list.isEmpty())
+        return true;
+
+    bool hasUsable = false;
+    for (const QString &pattern : list) {
+        const QString normalized = normalizedPattern(pattern);
+        if (normalized.isEmpty())
+            continue;
+        hasUsable = true;
+        const QRegularExpression expression(
+            QRegularExpression::wildcardToRegularExpression(normalized),
+            QRegularExpression::CaseInsensitiveOption);
+        if (expression.match(name).hasMatch())
+            return true;
+    }
+    return !hasUsable;
+}
+
+bool FolderCompareEngine::typeMatchesFilter(const QString &name, const QStringList &extensions)
+{
+    const QStringList list = splitPatterns(extensions);
+    if (list.isEmpty())
+        return true;
+
+    const QFileInfo info(name);
+    const QString suffix = info.suffix().toLower();
+    for (const QString &raw : list) {
+        QString extension = raw.trimmed().toLower();
+        if (extension.startsWith(QLatin1String("*.")))
+            extension.remove(0, 2);
+        else if (extension.startsWith(QLatin1Char('.')))
+            extension.remove(0, 1);
+        if (extension.isEmpty())
+            continue;
+        if (suffix == extension)
+            return true;
+    }
+    return false;
+}
+
+void FolderCompareEngine::resetScanState()
 {
     m_root = std::make_unique<FolderNode>();
     m_root->name = QStringLiteral("root");
+    m_root->depth = 0;
+    m_pending.clear();
+    m_issues.clear();
     m_leftFileCount = 0;
     m_rightFileCount = 0;
     m_leftTotalSize = 0;
     m_rightTotalSize = 0;
     m_nodeCount = 0;
+    m_scannedDirectories = 0;
     m_truncated = false;
+    m_scanning = false;
+    m_cancelled = false;
     m_leftError.clear();
     m_rightError.clear();
+}
 
+bool FolderCompareEngine::resolveRoot(const QString &leftDir, const QString &rightDir,
+                                      QString *errorMessage)
+{
     auto resolveSide = [this](const QString &path, FolderEntry *entry, QString *error) {
         if (path.trimmed().isEmpty())
             return true;
@@ -116,63 +339,171 @@ bool FolderCompareEngine::compare(const QString &leftDir, const QString &rightDi
         m_root->right.name = right.name;
     }
 
-    if (leftValid && rightValid && left.exists && right.exists) {
-        scanDirectory(m_root.get(), left, right);
-    } else if (leftValid && left.exists) {
-        scanDirectory(m_root.get(), left, FolderEntry());
-    } else if (rightValid && right.exists) {
-        scanDirectory(m_root.get(), FolderEntry(), right);
+    if (!m_root->left.exists && !m_root->right.exists)
+        return !leftDir.isEmpty() || !rightDir.isEmpty();
+
+    enqueueDirectory(m_root.get());
+    return true;
+}
+
+bool FolderCompareEngine::beginCompare(const QString &leftDir, const QString &rightDir,
+                                       QString *errorMessage)
+{
+    resetScanState();
+    const bool ok = resolveRoot(leftDir, rightDir, errorMessage);
+    m_scanning = ok && !m_pending.isEmpty();
+    return ok;
+}
+
+bool FolderCompareEngine::compare(const QString &leftDir, const QString &rightDir,
+                                  QString *errorMessage)
+{
+    if (!beginCompare(leftDir, rightDir, errorMessage))
+        return false;
+    while (stepScan(64)) {
+    }
+    finishCompare();
+    return true;
+}
+
+void FolderCompareEngine::enqueueDirectory(FolderNode *node)
+{
+    if (!node)
+        return;
+    if (m_options.maxDepth > 0 && node->depth >= m_options.maxDepth && node->parent != nullptr)
+        return;
+    if (node->left.exists && node->left.isSymLink)
+        return;
+    if (node->right.exists && node->right.isSymLink)
+        return;
+    if (!node->left.exists && !node->right.exists)
+        return;
+    m_pending.append(PendingDirectory{node});
+}
+
+bool FolderCompareEngine::listDirectory(const FolderEntry &entry, const QString &relativePath,
+                                        const QString &side, QVector<FolderEntry> *entries)
+{
+    entries->clear();
+    if (!entry.exists || !entry.isDir)
+        return true;
+
+    if (entry.path.size() > kMaxPathLength) {
+        addIssue(relativePath, side, QStringLiteral("路径过长，已跳过"));
+        return false;
     }
 
-    m_root->status = m_root->children.empty() ? EntryStatus::Same : evaluateNode(m_root.get());
-    accumulate(m_root.get());
+    const QFileInfo dirInfo(entry.path);
+    if (!dirInfo.isReadable()) {
+        addIssue(relativePath, side, QStringLiteral("无权限读取该文件夹"));
+        return false;
+    }
 
-    if (m_truncated && errorMessage) {
-        *errorMessage = QStringLiteral("目录项过多，仅加载前 %1 个条目。").arg(m_options.maxNodes);
+    const qint64 modifiedMs = dirInfo.lastModified().toMSecsSinceEpoch();
+    const auto cached = m_cache.constFind(entry.path);
+    if (cached != m_cache.constEnd() && cached.value().modifiedMs == modifiedMs) {
+        // 目录本身没变：复用名字列表，只重新读取每个条目的元数据。
+        ++m_cacheHits;
+        const QDir dir(entry.path);
+        for (const QString &name : cached.value().names) {
+            const QFileInfo childInfo(dir.filePath(name));
+            if (!childInfo.exists() && !childInfo.isSymbolicLink())
+                continue;
+            entries->append(makeEntry(childInfo));
+        }
+        return true;
+    }
+
+    ++m_cacheMisses;
+    QDir dir(entry.path);
+    QDir::Filters filters = QDir::AllEntries | QDir::NoDotAndDotDot;
+    if (m_options.includeHidden)
+        filters |= QDir::Hidden;
+    if (m_options.includeSystem)
+        filters |= QDir::System;
+    dir.setFilter(filters);
+    dir.setSorting(QDir::NoSort);
+
+    const QFileInfoList infos = dir.entryInfoList();
+    CachedListing listing;
+    listing.modifiedMs = modifiedMs;
+    listing.names.reserve(infos.size());
+    for (const QFileInfo &info : infos) {
+        entries->append(makeEntry(info));
+        listing.names.append(info.fileName());
+    }
+    m_cache.insert(entry.path, listing);
+
+    std::stable_sort(entries->begin(), entries->end(),
+                     [](const FolderEntry &a, const FolderEntry &b) {
+                         if (a.isDir != b.isDir)
+                             return a.isDir;
+                         const int folded =
+                             QString::compare(a.name, b.name, Qt::CaseInsensitive);
+                         if (folded != 0)
+                             return folded < 0;
+                         return a.name < b.name;
+                     });
+    return true;
+}
+
+bool FolderCompareEngine::stepScan(int maxDirectories)
+{
+    if (!m_scanning)
+        return false;
+
+    int processed = 0;
+    while (!m_pending.isEmpty() && processed < qMax(1, maxDirectories)) {
+        const PendingDirectory task = m_pending.takeFirst();
+        if (!task.node)
+            continue;
+        scanOneDirectory(task.node);
+        ++processed;
+    }
+
+    if (m_pending.isEmpty()) {
+        m_scanning = false;
+        return false;
     }
     return true;
 }
 
-void FolderCompareEngine::scanDirectory(FolderNode *parent, const FolderEntry &left, const FolderEntry &right)
+void FolderCompareEngine::scanOneDirectory(FolderNode *node)
 {
-    if (m_truncated)
-        return;
-    if (parent->depth > 64) {
-        m_truncated = true;
-        return;
+    ++m_scannedDirectories;
+
+    const QString relative = relativePathFor(node);
+    QVector<FolderEntry> leftEntries;
+    QVector<FolderEntry> rightEntries;
+    const bool leftOk = listDirectory(node->left, relative, QStringLiteral("左侧"), &leftEntries);
+    const bool rightOk =
+        listDirectory(node->right, relative, QStringLiteral("右侧"), &rightEntries);
+
+    // 单侧缺失时仍扫描存在的一侧，便于展示“仅左侧 / 仅右侧”的完整内容。
+    if (!leftOk && node->left.error.isEmpty())
+        node->left.error = QStringLiteral("无法读取该文件夹");
+    if (!rightOk && node->right.error.isEmpty())
+        node->right.error = QStringLiteral("无法读取该文件夹");
+
+    QMap<QString, FolderEntry> leftById;
+    QMap<QString, FolderEntry> rightById;
+    for (const FolderEntry &entry : leftEntries) {
+        QString key = entryKey(entry.name);
+        if (leftById.contains(key))
+            key += QLatin1Char('\x1f') + entry.name;
+        leftById.insert(key, entry);
+    }
+    for (const FolderEntry &entry : rightEntries) {
+        QString key = entryKey(entry.name);
+        if (rightById.contains(key))
+            key += QLatin1Char('\x1f') + entry.name;
+        rightById.insert(key, entry);
     }
 
-    QMap<QString, QFileInfo> leftEntries;
-    QMap<QString, QFileInfo> rightEntries;
-
-    auto listDirectory = [this](const FolderEntry &entry, QMap<QString, QFileInfo> *entries, QString *error) {
-        if (!entry.exists || !entry.isDir || entry.isSymLink)
-            return;
-        QDir dir(entry.path);
-        QDir::Filters filters = QDir::AllEntries | QDir::NoDotAndDotDot;
-        if (m_options.includeHidden)
-            filters |= QDir::Hidden;
-        dir.setFilter(filters);
-        dir.setSorting(QDir::NoSort);
-
-        const QFileInfoList infos = dir.entryInfoList();
-        for (const QFileInfo &info : infos) {
-            QString key = entryKey(info.fileName());
-            if (entries->contains(key))
-                key += QLatin1Char('\x1f') + info.fileName();
-            entries->insert(key, info);
-        }
-        if (!dir.exists() && error)
-            *error = QStringLiteral("无法读取文件夹：%1").arg(QDir::toNativeSeparators(entry.path));
-    };
-
-    listDirectory(left, &leftEntries, &m_leftError);
-    listDirectory(right, &rightEntries, &m_rightError);
-
     QSet<QString> keys;
-    for (auto it = leftEntries.constBegin(); it != leftEntries.constEnd(); ++it)
+    for (auto it = leftById.constBegin(); it != leftById.constEnd(); ++it)
         keys.insert(it.key());
-    for (auto it = rightEntries.constBegin(); it != rightEntries.constEnd(); ++it)
+    for (auto it = rightById.constBegin(); it != rightById.constEnd(); ++it)
         keys.insert(it.key());
 
     QStringList sortedKeys;
@@ -180,16 +511,16 @@ void FolderCompareEngine::scanDirectory(FolderNode *parent, const FolderEntry &l
     for (const QString &key : keys)
         sortedKeys.append(key);
     std::sort(sortedKeys.begin(), sortedKeys.end(), [&](const QString &a, const QString &b) {
-        const QFileInfo leftA = leftEntries.value(a);
-        const QFileInfo rightA = rightEntries.value(a);
-        const QFileInfo leftB = leftEntries.value(b);
-        const QFileInfo rightB = rightEntries.value(b);
-        const bool dirA = (leftA.exists() && leftA.isDir()) || (!leftA.exists() && rightA.isDir());
-        const bool dirB = (leftB.exists() && leftB.isDir()) || (!leftB.exists() && rightB.isDir());
+        const FolderEntry leftA = leftById.value(a);
+        const FolderEntry rightA = rightById.value(a);
+        const FolderEntry leftB = leftById.value(b);
+        const FolderEntry rightB = rightById.value(b);
+        const bool dirA = (leftA.exists && leftA.isDir) || (!leftA.exists && rightA.isDir);
+        const bool dirB = (leftB.exists && leftB.isDir) || (!leftB.exists && rightB.isDir);
         if (dirA != dirB)
             return dirA;
-        const QString nameA = leftA.exists() ? leftA.fileName() : rightA.fileName();
-        const QString nameB = leftB.exists() ? leftB.fileName() : rightB.fileName();
+        const QString nameA = leftA.exists ? leftA.name : rightA.name;
+        const QString nameB = leftB.exists ? leftB.name : rightB.name;
         const int folded = QString::compare(nameA, nameB, Qt::CaseInsensitive);
         if (folded != 0)
             return folded < 0;
@@ -199,42 +530,79 @@ void FolderCompareEngine::scanDirectory(FolderNode *parent, const FolderEntry &l
     for (const QString &key : sortedKeys) {
         if (m_nodeCount >= m_options.maxNodes) {
             m_truncated = true;
-            return;
+            break;
         }
 
-        const QFileInfo leftInfo = leftEntries.value(key);
-        const QFileInfo rightInfo = rightEntries.value(key);
+        auto nodePtr = std::make_unique<FolderNode>();
+        nodePtr->parent = node;
+        nodePtr->depth = node->depth + 1;
+        nodePtr->left = leftById.value(key);
+        nodePtr->right = rightById.value(key);
+        nodePtr->name = nodePtr->left.exists ? nodePtr->left.name : nodePtr->right.name;
+        if (nodePtr->left.exists)
+            nodePtr->left.name = nodePtr->name;
+        if (nodePtr->right.exists)
+            nodePtr->right.name = nodePtr->name;
 
-        auto node = std::make_unique<FolderNode>();
-        node->parent = parent;
-        node->depth = parent->depth + 1;
-        node->left = makeEntry(leftInfo);
-        node->right = makeEntry(rightInfo);
-        node->name = node->left.exists ? node->left.name : node->right.name;
-        if (node->left.exists)
-            node->left.name = node->name;
-        if (node->right.exists)
-            node->right.name = node->name;
+        markEntryIssues(nodePtr.get());
+        nodePtr->status = evaluateFile(nodePtr.get());
 
-        FolderNode *raw = node.get();
-        parent->children.push_back(std::move(node));
+        FolderNode *raw = nodePtr.get();
+        node->children.push_back(std::move(nodePtr));
         ++m_nodeCount;
 
-        const bool leftDir = raw->left.exists && raw->left.isDir && !raw->left.isSymLink;
-        const bool rightDir = raw->right.exists && raw->right.isDir && !raw->right.isSymLink;
+        const bool leftDir = raw->left.exists && raw->left.isDir;
+        const bool rightDir = raw->right.exists && raw->right.isDir;
         const bool typeMismatch = raw->left.exists && raw->right.exists
             && (raw->left.isDir != raw->right.isDir);
+        if (typeMismatch)
+            continue;
 
-        if (!typeMismatch && (leftDir || rightDir) && !(raw->left.exists && !raw->left.isDir)
-            && !(raw->right.exists && !raw->right.isDir)) {
-            scanDirectory(raw, raw->left, raw->right);
+        if ((leftDir || rightDir) && m_options.recursive
+            && (m_options.maxDepth <= 0 || raw->depth < m_options.maxDepth)) {
+            enqueueDirectory(raw);
         }
-
-        raw->status = evaluateNode(raw);
     }
 }
 
-EntryStatus FolderCompareEngine::evaluateNode(FolderNode *node)
+void FolderCompareEngine::markEntryIssues(FolderNode *node)
+{
+    const QString relative = relativePathFor(node);
+    for (int sideIndex = 0; sideIndex < 2; ++sideIndex) {
+        FolderEntry &entry = sideIndex == 0 ? node->left : node->right;
+        const QString side = sideIndex == 0 ? QStringLiteral("左侧") : QStringLiteral("右侧");
+        if (!entry.exists)
+            continue;
+        if (entry.isSymLink && entry.isDir) {
+            entry.error = QStringLiteral("符号链接（未跟随，避免目录环）");
+            addIssue(relative, side, entry.error);
+        } else if (entry.isSymLink) {
+            entry.error = QStringLiteral("符号链接（未跟随）");
+        }
+        if (entry.cloudPlaceholder) {
+            entry.error = QStringLiteral("云占位文件，内容可能尚未下载");
+            addIssue(relative, side, entry.error);
+        }
+        if (entry.path.size() > kMaxPathLength) {
+            entry.error = QStringLiteral("路径过长");
+            addIssue(relative, side, entry.error);
+        }
+    }
+}
+
+void FolderCompareEngine::addIssue(const QString &relativePath, const QString &side,
+                                   const QString &message)
+{
+    if (m_issues.size() >= kMaxIssues)
+        return;
+    FolderScanIssue issue;
+    issue.relativePath = relativePath.isEmpty() ? QStringLiteral(".") : relativePath;
+    issue.side = side;
+    issue.message = message;
+    m_issues.append(issue);
+}
+
+EntryStatus FolderCompareEngine::evaluateFile(FolderNode *node) const
 {
     if (!node->left.exists)
         return node->right.exists ? EntryStatus::RightOnly : EntryStatus::Same;
@@ -252,13 +620,23 @@ EntryStatus FolderCompareEngine::evaluateNode(FolderNode *node)
         return EntryStatus::Same;
     }
 
-    if (node->left.size != node->right.size)
-        return EntryStatus::Different;
+    const bool skipSize = (m_options.compareContents && m_options.ignoreEncoding)
+        || m_options.sizeMode == SizeCompareMode::Ignore;
+    if (!skipSize) {
+        if (m_options.sizeMode == SizeCompareMode::Tolerance) {
+            if (qAbs(node->left.size - node->right.size) > m_options.sizeToleranceBytes)
+                return EntryStatus::Different;
+        } else if (node->left.size != node->right.size) {
+            return EntryStatus::Different;
+        }
+    }
 
     // 逐字节比较模式以内容为准：大小相同但时间戳不同、内容相同则视为相同。
     if (m_options.compareContents) {
-        return sameFileContent(node->left.path, node->right.path) ? EntryStatus::Same
-                                                                  : EntryStatus::Different;
+        const bool same = m_options.ignoreEncoding
+            ? sameFileTextContent(node->left.path, node->right.path)
+            : sameFileContent(node->left.path, node->right.path);
+        return same ? EntryStatus::Same : EntryStatus::Different;
     }
 
     if (m_options.compareTimestamps) {
@@ -268,6 +646,44 @@ EntryStatus FolderCompareEngine::evaluateNode(FolderNode *node)
     }
 
     return EntryStatus::Same;
+}
+
+EntryStatus FolderCompareEngine::evaluateTree(FolderNode *node)
+{
+    if (!node->left.exists)
+        return node->status = node->right.exists ? EntryStatus::RightOnly : EntryStatus::Same;
+    if (!node->right.exists)
+        return node->status = EntryStatus::LeftOnly;
+    if (node->left.isDir != node->right.isDir)
+        return node->status = EntryStatus::Different;
+
+    if (!node->left.isDir)
+        return node->status = evaluateFile(node);
+
+    EntryStatus result = EntryStatus::Same;
+    for (auto &child : node->children) {
+        if (evaluateTree(child.get()) != EntryStatus::Same)
+            result = EntryStatus::Different;
+    }
+    return node->status = result;
+}
+
+void FolderCompareEngine::finishCompare()
+{
+    m_scanning = false;
+    m_pending.clear();
+    if (!m_root)
+        return;
+
+    evaluateTree(m_root.get());
+    accumulate(m_root.get());
+}
+
+void FolderCompareEngine::cancelScan()
+{
+    // 取消时保留已扫描部分，并按现有内容计算状态，保证结果仍然可用。
+    m_cancelled = true;
+    finishCompare();
 }
 
 void FolderCompareEngine::accumulate(const FolderNode *node)
@@ -282,4 +698,15 @@ void FolderCompareEngine::accumulate(const FolderNode *node)
     }
     for (const auto &child : node->children)
         accumulate(child.get());
+}
+
+QString FolderCompareEngine::relativePathFor(const FolderNode *node)
+{
+    QStringList parts;
+    const FolderNode *current = node;
+    while (current && current->parent) {
+        parts.prepend(current->name);
+        current = current->parent;
+    }
+    return parts.join(QLatin1Char('/'));
 }

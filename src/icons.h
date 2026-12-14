@@ -45,7 +45,15 @@ enum class IconKind {
     ArrowRight,
     ArrowDown,
     Binary,
-    Sync
+    Sync,
+    Stop,
+    Fold,
+    Unfold,
+    Bookmark,
+    Merge,
+    Settings,
+    Pin,
+    Search
 };
 
 QIcon makeIcon(IconKind kind);

@@ -2,6 +2,7 @@
 
 #include "icons.h"
 
+#include <QAction>
 #include <QComboBox>
 #include <QDir>
 #include <QDragEnterEvent>
@@ -20,12 +21,16 @@
 #include <QMessageBox>
 #include <QMimeData>
 #include <QPushButton>
+#include <QScrollBar>
+#include <QSettings>
 #include <QSignalBlocker>
 #include <QStyle>
 #include <QToolButton>
 #include <QTreeWidget>
 #include <QUrl>
 #include <QVBoxLayout>
+
+#include <exception>
 
 #include <algorithm>
 
@@ -251,6 +256,7 @@ HomePage::HomePage(QWidget *parent)
 QWidget *HomePage::createSidebar()
 {
     auto *sidebar = new QWidget(this);
+    m_sidebar = sidebar;
     sidebar->setObjectName(QStringLiteral("homeSidebar"));
     sidebar->setAttribute(Qt::WA_StyledBackground, true);
     sidebar->setFixedWidth(242);
@@ -275,6 +281,25 @@ QWidget *HomePage::createSidebar()
     title->setFont(titleFont);
     titleRow->addWidget(title);
     titleRow->addStretch(1);
+
+    m_sortButton = new QToolButton(sidebar);
+    m_sortButton->setText(QStringLiteral("时间"));
+    m_sortButton->setIcon(makeIcon(IconKind::ArrowDown));
+    m_sortButton->setIconSize(QSize(11, 11));
+    m_sortButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    m_sortButton->setPopupMode(QToolButton::InstantPopup);
+    m_sortButton->setToolTip(QStringLiteral("切换会话排序方式"));
+    m_sortButton->setStyleSheet(QStringLiteral(
+        "QToolButton { background: #ffffff; border: 1px solid #c3ccd6; border-radius: 3px;"
+        " padding: 2px 4px; }"
+        "QToolButton:hover { border-color: #7fa9d5; background: #f3f9ff; }"));
+    auto *sortMenu = new QMenu(m_sortButton);
+    QAction *byTime = sortMenu->addAction(QStringLiteral("按时间排序"));
+    QAction *byName = sortMenu->addAction(QStringLiteral("按名称排序"));
+    connect(byTime, &QAction::triggered, this, [this]() { setSessionSortByName(false); });
+    connect(byName, &QAction::triggered, this, [this]() { setSessionSortByName(true); });
+    m_sortButton->setMenu(sortMenu);
+    titleRow->addWidget(m_sortButton);
 
     auto *newButton = new QToolButton(sidebar);
     newButton->setText(QStringLiteral("新建会话"));
@@ -301,6 +326,16 @@ QWidget *HomePage::createSidebar()
     subtitle->setFont(subtitleFont);
     subtitle->setStyleSheet(QStringLiteral("color: #7d858e;"));
     layout->addWidget(subtitle);
+
+    m_searchEdit = new QLineEdit(sidebar);
+    m_searchEdit->setPlaceholderText(QStringLiteral("搜索会话…"));
+    m_searchEdit->setClearButtonEnabled(true);
+    m_searchEdit->setFixedHeight(22);
+    m_searchEdit->setStyleSheet(QStringLiteral(
+        "QLineEdit { background: #ffffff; border: 1px solid #c3ccd6; border-radius: 3px;"
+        " padding: 1px 5px; }"));
+    connect(m_searchEdit, &QLineEdit::textChanged, this, [this]() { rebuildSessionTree(); });
+    layout->addWidget(m_searchEdit);
 
     m_sessionTree = new QTreeWidget(sidebar);
     m_sessionTree->setHeaderHidden(true);
@@ -600,6 +635,7 @@ void HomePage::handleDroppedPaths(const QStringList &paths)
         return;
     }
 
+    try {
     if (paths.size() == 1) {
         const QString single = paths.first();
         const QFileInfo info(single);
@@ -629,6 +665,12 @@ void HomePage::handleDroppedPaths(const QStringList &paths)
 
     setZonePaths(paths.at(0), paths.at(1));
     openFromDropZones();
+    } catch (const std::exception &exception) {
+        showHint(QStringLiteral("处理拖入路径失败：%1").arg(QString::fromUtf8(exception.what())),
+                 true);
+    } catch (...) {
+        showHint(QStringLiteral("处理拖入路径失败"), true);
+    }
 }
 
 void HomePage::clearDropZones()
@@ -644,9 +686,40 @@ void HomePage::rebuildSessionTree()
 
     m_sessionTree->clear();
 
-    if (m_sessions.isEmpty()) {
+    const QString filter = m_searchEdit ? m_searchEdit->text().trimmed() : QString();
+    QVector<SessionInfo> visible;
+    for (const SessionInfo &session : m_sessions) {
+        if (!filter.isEmpty()) {
+            const QString haystack = SessionStore::displayTitle(session) + QLatin1Char('\n')
+                + session.leftPath + QLatin1Char('\n') + session.rightPath;
+            if (!haystack.contains(filter, Qt::CaseInsensitive))
+                continue;
+        }
+        visible.append(session);
+    }
+
+    // 收藏（固定）的会话排在最前；其余按当前排序方式，同值时按 id 兜底保证顺序确定。
+    std::stable_sort(visible.begin(), visible.end(),
+                     [this](const SessionInfo &a, const SessionInfo &b) {
+                         if (a.favorite != b.favorite)
+                             return a.favorite;
+                         if (m_sortByName) {
+                             const int compare = QString::compare(
+                                 SessionStore::displayTitle(a),
+                                 SessionStore::displayTitle(b), Qt::CaseInsensitive);
+                             if (compare != 0)
+                                 return compare < 0;
+                             return a.id < b.id;
+                         }
+                         if (a.lastOpened == b.lastOpened)
+                             return a.id < b.id;
+                         return a.lastOpened > b.lastOpened;
+                     });
+
+    if (visible.isEmpty()) {
         auto *empty = new QTreeWidgetItem(m_sessionTree);
-        empty->setText(0, QStringLiteral("暂无历史会话"));
+        empty->setText(0, filter.isEmpty() ? QStringLiteral("暂无历史会话")
+                                           : QStringLiteral("没有匹配的会话"));
         empty->setFlags(Qt::NoItemFlags);
         empty->setForeground(0, QColor(0x99, 0x9f, 0xa6));
         return;
@@ -657,35 +730,44 @@ void HomePage::rebuildSessionTree()
                                QStringLiteral("4-6 天前"), QStringLiteral("超过 6 天以前")};
     QHash<QString, QTreeWidgetItem *> groups;
 
-    for (const SessionInfo &session : m_sessions) {
-        const QString label = SessionStore::groupLabel(session.lastOpened);
-        QTreeWidgetItem *group = groups.value(label, nullptr);
-        if (!group) {
-            group = new QTreeWidgetItem(m_sessionTree);
-            group->setText(0, label);
-            group->setFlags(Qt::ItemIsEnabled);
-            QFont groupFont = group->font(0);
-            groupFont.setBold(true);
-            groupFont.setPointSizeF(8.3);
-            group->setFont(0, groupFont);
-            group->setForeground(0, QColor(0x6f, 0x77, 0x80));
-            groups.insert(label, group);
+    for (const SessionInfo &session : visible) {
+        QTreeWidgetItem *parent = nullptr;
+        if (!m_sortByName) {
+            const QString label = SessionStore::groupLabel(session.lastOpened);
+            QTreeWidgetItem *group = groups.value(label, nullptr);
+            if (!group) {
+                group = new QTreeWidgetItem(m_sessionTree);
+                group->setText(0, label);
+                group->setFlags(Qt::ItemIsEnabled);
+                QFont groupFont = group->font(0);
+                groupFont.setBold(true);
+                groupFont.setPointSizeF(8.3);
+                group->setFont(0, groupFont);
+                group->setForeground(0, QColor(0x6f, 0x77, 0x80));
+                groups.insert(label, group);
+            }
+            parent = group;
         }
 
-        auto *item = new QTreeWidgetItem(group);
-        item->setText(0, SessionStore::displayTitle(session));
+        auto *item = parent ? new QTreeWidgetItem(parent)
+                            : new QTreeWidgetItem(m_sessionTree);
+        item->setText(0, (session.favorite ? QStringLiteral("★ ")
+                                          : QString())
+                              + SessionStore::displayTitle(session));
         item->setIcon(0, makeIcon(session.type == SessionType::Folder ? IconKind::CompareFolder
                                                                      : IconKind::CompareText));
         item->setData(0, Qt::UserRole, session.id);
         item->setData(0, Qt::UserRole + 1, static_cast<int>(session.type));
+        item->setData(0, Qt::UserRole + 2, session.favorite);
 
         const bool leftExists = QFileInfo::exists(session.leftPath);
         const bool rightExists = QFileInfo::exists(session.rightPath);
         if (!leftExists || !rightExists)
             item->setForeground(0, QColor(0x8a, 0x90, 0x98));
 
-        item->setToolTip(0, QStringLiteral("%1\n左侧：%2\n右侧：%3\n最后打开：%4")
-                                .arg(sessionTypeName(session.type),
+        item->setToolTip(0, QStringLiteral("%1%2\n左侧：%3\n右侧：%4\n最后打开：%5")
+                                .arg(session.favorite ? QStringLiteral("★ 已收藏\n") : QString(),
+                                     sessionTypeName(session.type),
                                      QDir::toNativeSeparators(session.leftPath),
                                      QDir::toNativeSeparators(session.rightPath),
                                      session.lastOpened.toString(Qt::ISODate)));
@@ -695,6 +777,25 @@ void HomePage::rebuildSessionTree()
         if (QTreeWidgetItem *group = groups.value(label, nullptr))
             group->setExpanded(true);
     }
+}
+
+void HomePage::setSidebarVisible(bool visible)
+{
+    if (m_sidebar)
+        m_sidebar->setVisible(visible);
+}
+
+void HomePage::setSessionSortByName(bool byName)
+{
+    m_sortByName = byName;
+    if (m_sortButton) {
+        m_sortButton->setText(byName ? QStringLiteral("名称") : QStringLiteral("时间"));
+        m_sortButton->setToolTip(byName ? QStringLiteral("当前按名称排序")
+                                        : QStringLiteral("当前按时间排序"));
+    }
+    QSettings settings;
+    settings.setValue(QStringLiteral("view/sessionSortByName"), byName);
+    rebuildSessionTree();
 }
 
 void HomePage::updateCompareButton()
@@ -747,6 +848,11 @@ void HomePage::showSessionContextMenu(const QPoint &position)
     m_sessionTree->setCurrentItem(item);
     QMenu menu(this);
     menu.addAction(QStringLiteral("打开"), this, [this, id]() { emit sessionChosen(id); });
+
+    const bool favorite = item->data(0, Qt::UserRole + 2).toBool();
+    menu.addAction(favorite ? QStringLiteral("取消收藏") : QStringLiteral("收藏（固定）"), this,
+                   [this, id, favorite]() { emit favoriteSessionRequested(id, !favorite); });
+
     menu.addSeparator();
     menu.addAction(QStringLiteral("删除会话记录"), this, [this, id]() {
         const QMessageBox::StandardButton answer = QMessageBox::question(

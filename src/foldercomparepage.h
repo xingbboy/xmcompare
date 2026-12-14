@@ -7,14 +7,19 @@
 #include <QList>
 #include <QModelIndex>
 #include <QSet>
+#include <QVector>
 
 #include <functional>
 
 class QAction;
 class QComboBox;
+class QDragEnterEvent;
+class QDropEvent;
 class QLabel;
+class QProgressBar;
 class QStandardItem;
 class QStandardItemModel;
+class QTimer;
 class QToolBar;
 class QTreeView;
 class QSplitter;
@@ -38,13 +43,31 @@ public:
     void refreshCompare() override;
     void copySelection() override;
 
+    void setToolBarVisible(bool visible) override;
+    void setStatusBarVisible(bool visible) override;
+    void setToolBarIconSize(int size) override;
+    void setEditorFontSize(int pointSize) override;
+
     QJsonObject sessionOptions() const override;
     void applySessionOptions(const QJsonObject &options) override;
     QJsonObject viewState() const override;
     void applyViewState(const QJsonObject &state) override;
 
+    bool lastCompareOk() const { return m_lastCompareOk; }
+    bool lastCompareCancelled() const { return m_lastCancelled; }
+    bool comparing() const { return m_scanRunning; }
+    QVector<FolderScanIssue> scanIssues() const { return m_engine.issues(); }
+    FolderCompareOptions compareOptions() const { return m_options; }
+    void setCompareOptions(const FolderCompareOptions &options);
+
 signals:
     void textCompareRequested(const QString &leftPath, const QString &rightPath);
+
+protected:
+    void dragEnterEvent(QDragEnterEvent *event) override;
+    void dragLeaveEvent(QDragLeaveEvent *event) override;
+    void dropEvent(QDropEvent *event) override;
+    bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
     enum class StatusFilter {
@@ -70,6 +93,10 @@ private:
     void createToolbar();
 
     void runCompare(bool initialLoad);
+    void scanStep();
+    void completeScan(bool cancelled);
+    void updateScanProgress();
+    void showScanProgress(bool visible);
     void rebuildModels();
     void populateSide(QStandardItem *parentLeft, QStandardItem *parentRight,
                       const FolderNode *node,
@@ -88,7 +115,10 @@ private:
     void updateFilterState();
     void updateStatusActions();
     void updateContentActions();
+    void updateSyncActions();
     void showRulesDialog();
+    void showIssuesDialog();
+    void updateIssueActions();
     void selectByStatus(EntryStatus status, bool includeOrphans);
     void selectFilteredResults();
     void openSelectedEntry(bool revealInFolder, bool showProperties);
@@ -102,13 +132,18 @@ private:
     void sortByColumn(int column);
     bool nodeLess(const FolderNode *a, const FolderNode *b) const;
 
+    void applyDroppedPaths(const QStringList &paths, bool leftSide);
+    void setBothPaths(const QString &left, const QString &right);
+    void setSyncScrollEnabled(bool enabled);
+    void setSyncSelectionEnabled(bool enabled);
+
     QStringList selectedPaths(QTreeView *tree) const;
     void restoreSelection(const QStringList &leftPaths, const QStringList &rightPaths);
     void setContentMode(bool compareContents);
 
     const FolderNode *nodeForIndex(const QModelIndex &index) const;
     bool nodeMatchesStatus(const FolderNode *node) const;
-    bool nameMatchesFilter(const QString &name) const;
+    bool nodeMatchesNameFilter(const FolderNode *node) const;
     QString relativePathForNode(const FolderNode *node) const;
     QModelIndex indexByPath(const QString &path, bool leftSide) const;
     void setActiveSide(bool leftSide);
@@ -145,10 +180,17 @@ private:
     QAction *m_refreshAction = nullptr;
     QAction *m_fastContentAction = nullptr;
     QAction *m_byteContentAction = nullptr;
+    QAction *m_syncScrollAction = nullptr;
+    QAction *m_syncSelectionAction = nullptr;
+    QAction *m_cancelScanAction = nullptr;
+    QAction *m_issuesAction = nullptr;
 
     QComboBox *m_filterEdit = nullptr;
     QAction *m_applyFilterAction = nullptr;
     QAction *m_clearFilterAction = nullptr;
+
+    QLabel *m_scanLabel = nullptr;
+    QProgressBar *m_scanBar = nullptr;
 
     QSplitter *m_splitter = nullptr;
     QTreeView *m_leftTree = nullptr;
@@ -161,11 +203,18 @@ private:
     QLabel *m_rightCountLabel = nullptr;
     QLabel *m_leftDiskLabel = nullptr;
     QLabel *m_rightDiskLabel = nullptr;
+    QWidget *m_leftStatusRow = nullptr;
+    QWidget *m_rightStatusRow = nullptr;
 
     QHash<QString, QModelIndex> m_leftIndexByPath;
     QHash<QString, QModelIndex> m_rightIndexByPath;
     QHash<QString, const FolderNode *> m_nodeByPath;
     QSet<QString> m_expandedPaths;
+
+    QTimer *m_scanTimer = nullptr;
+    bool m_scanRunning = false;
+    bool m_lastCancelled = false;
+    bool m_pendingInitialLoad = true;
 
     StatusFilter m_statusFilter = StatusFilter::All;
     bool m_filterEnabled = false;
@@ -180,4 +229,9 @@ private:
     bool m_rebuilding = false;
     bool m_initialExpansionDone = false;
     bool m_lastCompareOk = false;
+    bool m_syncScrollEnabled = true;
+    bool m_syncSelectionEnabled = true;
+    int m_pendingLeftScroll = -1;
+    int m_pendingRightScroll = -1;
+    double m_treeFontSize = 8.8;
 };

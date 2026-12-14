@@ -1,10 +1,22 @@
 #include "common.h"
 
 #include <QApplication>
+#include <QDateTime>
+#include <QDebug>
+#include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QFontDatabase>
 #include <QLocale>
+#include <QMessageBox>
+#include <QMutex>
+#include <QSettings>
+#include <QStandardPaths>
 #include <QStyleFactory>
+#include <QTextStream>
+#include <QWidget>
+
+#include <cstdio>
 
 QString sessionTypeName(SessionType type)
 {
@@ -137,9 +149,102 @@ QString displayEncodingName(const QString &encoderName)
     return encoderName;
 }
 
+namespace {
+
+QMutex g_logMutex;
+QString g_logPath;
+qint64 g_logWrites = 0;
+
+constexpr qint64 kMaxLogSize = 1024 * 1024;
+
+QString logDirectory()
+{
+    const QString override = qEnvironmentVariable("XMCOMPARE_LOG_DIR");
+    if (!override.isEmpty())
+        return override;
+    return QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+}
+
+QString logLevelName(QtMsgType type)
+{
+    switch (type) {
+    case QtDebugMsg:
+        return QStringLiteral("调试");
+    case QtInfoMsg:
+        return QStringLiteral("信息");
+    case QtWarningMsg:
+        return QStringLiteral("警告");
+    case QtCriticalMsg:
+        return QStringLiteral("错误");
+    case QtFatalMsg:
+        return QStringLiteral("致命");
+    }
+    return QStringLiteral("信息");
+}
+
+void rotateLogIfNeeded(const QString &path)
+{
+    const QFileInfo info(path);
+    if (!info.exists() || info.size() < kMaxLogSize)
+        return;
+    QFile::remove(path + QStringLiteral(".1"));
+    QFile::rename(path, path + QStringLiteral(".1"));
+}
+
+void fileMessageHandler(QtMsgType type, const QMessageLogContext &context, const QString &message)
+{
+    Q_UNUSED(context)
+
+    const QString line = QStringLiteral("%1 [%2] %3\n")
+                             .arg(QDateTime::currentDateTime().toString(
+                                      QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz")),
+                                  logLevelName(type), message);
+
+    QMutexLocker locker(&g_logMutex);
+    if (!g_logPath.isEmpty()) {
+        if (++g_logWrites % 200 == 1)
+            rotateLogIfNeeded(g_logPath);
+        QFile file(g_logPath);
+        if (file.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text)) {
+            file.write(line.toUtf8());
+            file.close();
+        }
+    }
+    std::fputs(line.toUtf8().constData(), stderr);
+}
+
+} // namespace
+
+void installFileLogger()
+{
+    const QString directory = logDirectory();
+    if (!directory.isEmpty())
+        QDir().mkpath(directory);
+    g_logPath = QDir(directory).filePath(QStringLiteral("xmcompare.log"));
+    rotateLogIfNeeded(g_logPath);
+    qInstallMessageHandler(fileMessageHandler);
+}
+
+QString logFilePath()
+{
+    return g_logPath;
+}
+
+void showErrorDialog(QWidget *parent, const QString &title, const QString &message)
+{
+    qCritical().noquote() << title << QStringLiteral(":") << message;
+    QMessageBox::critical(parent, title, message);
+}
+
 void applyAppStyle(QApplication &app)
 {
     app.setStyle(QStyleFactory::create(QStringLiteral("Fusion")));
+
+    QSettings settings;
+    settings.beginGroup(QStringLiteral("view"));
+    const qreal uiFontSize = qBound(7.0, settings.value(QStringLiteral("uiFontSize"), 9.0).toReal(),
+                                    18.0);
+    settings.endGroup();
 
     // Windows 7 自带 Segoe UI 与微软雅黑；按顺序挑选本机实际存在的字体作为回退链，
     // 避免样式表里的 font-family 列表在 Qt 5 上只取第一个字体。
@@ -167,12 +272,11 @@ void applyAppStyle(QApplication &app)
         appFont.setFamily(families.first());
 #endif
     }
-    appFont.setPointSizeF(9.0);
+    appFont.setPointSizeF(uiFontSize);
     app.setFont(appFont);
 
     app.setStyleSheet(QStringLiteral(R"(
 QWidget {
-    font-size: 9pt;
     color: #1f2328;
 }
 QMainWindow, QDialog {

@@ -62,6 +62,11 @@ QString fileNameForId(const QString &id)
 
 QString SessionStore::sessionsDirectory()
 {
+    // 便于单元测试与便携运行把会话目录重定向到临时位置。
+    const QString override = qEnvironmentVariable("XMCOMPARE_SESSION_DIR");
+    if (!override.isEmpty())
+        return override;
+
 #ifdef Q_OS_WIN
     QString base = windowsAppDataDirectory();
     if (base.isEmpty())
@@ -195,7 +200,17 @@ SessionInfo SessionStore::touch(SessionType type, const QString &leftPath, const
     m_sessions.prepend(info);
 
     while (m_sessions.size() > kMaxSessions) {
-        const SessionInfo dropped = m_sessions.takeLast();
+        // 收藏（固定）的会话不参与淘汰。
+        int dropIndex = -1;
+        for (int i = m_sessions.size() - 1; i >= 0; --i) {
+            if (!m_sessions.at(i).favorite) {
+                dropIndex = i;
+                break;
+            }
+        }
+        if (dropIndex < 0)
+            break;
+        const SessionInfo dropped = m_sessions.takeAt(dropIndex);
         QFile::remove(QDir(sessionsDirectory()).filePath(fileNameForId(dropped.id)));
     }
 
@@ -210,6 +225,17 @@ bool SessionStore::remove(const QString &id)
         m_sessions.removeAt(i);
         QFile::remove(QDir(sessionsDirectory()).filePath(fileNameForId(id)));
         return true;
+    }
+    return false;
+}
+
+bool SessionStore::setFavorite(const QString &id, bool favorite)
+{
+    for (SessionInfo &info : m_sessions) {
+        if (info.id != id)
+            continue;
+        info.favorite = favorite;
+        return writeFile(info);
     }
     return false;
 }
@@ -234,6 +260,7 @@ SessionInfo SessionStore::fromJson(const QJsonObject &object)
                                            Qt::ISODateWithMs);
     info.options = object.value(QStringLiteral("options")).toObject();
     info.viewState = object.value(QStringLiteral("viewState")).toObject();
+    info.favorite = object.value(QStringLiteral("favorite")).toBool(false);
     return info;
 }
 
@@ -248,6 +275,7 @@ QJsonObject SessionStore::toJson(const SessionInfo &info)
                   info.lastOpened.toString(Qt::ISODateWithMs));
     object.insert(QStringLiteral("options"), info.options);
     object.insert(QStringLiteral("viewState"), info.viewState);
+    object.insert(QStringLiteral("favorite"), info.favorite);
     return object;
 }
 

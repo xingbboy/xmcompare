@@ -34,11 +34,22 @@ public:
     void setFindRanges(const QVector<QPair<int, int>> &ranges);
     void clearDiffHighlights();
 
+    void setLineNumbersVisible(bool visible);
+    bool lineNumbersVisible() const { return m_lineNumbersVisible; }
+    void setShowWhitespace(bool enabled);
+    bool showWhitespace() const { return m_showWhitespace; }
+    void setBookmarks(const QSet<int> &blocks);
+    QSet<int> bookmarks() const { return m_bookmarkBlocks; }
+
     void setMonoFontFamily(const QString &family);
     QString monoFontFamily() const;
 
+signals:
+    void blockDoubleClicked(int blockNumber);
+
 protected:
     void resizeEvent(QResizeEvent *event) override;
+    void mouseDoubleClickEvent(QMouseEvent *event) override;
 
 private slots:
     void updateLineNumberAreaWidth();
@@ -51,7 +62,10 @@ private:
     QVector<int> m_lineNumbers;
     QSet<int> m_changedBlocks;
     QSet<int> m_minorBlocks;
+    QSet<int> m_bookmarkBlocks;
     QList<QTextEdit::ExtraSelection> m_diffSelections;
     QList<QTextEdit::ExtraSelection> m_findSelections;
     QString m_fontFamily;
+    bool m_lineNumbersVisible = true;
+    bool m_showWhitespace = false;
 };

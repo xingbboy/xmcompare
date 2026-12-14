@@ -13,11 +13,16 @@
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDir>
+#include <QDragEnterEvent>
+#include <QDragLeaveEvent>
+#include <QDropEvent>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFont>
 #include <QFormLayout>
+#include <QGroupBox>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QItemSelection>
@@ -29,9 +34,12 @@
 #include <QLineEdit>
 #include <QMenu>
 #include <QMessageBox>
+#include <QMimeData>
 #include <QPainter>
+#include <QProgressBar>
 #include <QRegularExpression>
 #include <QScrollBar>
+#include <QSettings>
 #include <QSizePolicy>
 #include <QSpinBox>
 #include <QSplitter>
@@ -40,11 +48,15 @@
 #include <QStyle>
 #include <QStyledItemDelegate>
 #include <QStyleOptionViewItem>
+#include <QTimer>
 #include <QToolBar>
 #include <QToolButton>
 #include <QTreeView>
 #include <QUrl>
 #include <QVBoxLayout>
+
+#include <algorithm>
+#include <exception>
 
 #include <algorithm>
 #include <functional>
@@ -124,16 +136,6 @@ public:
     }
 };
 
-QString wildcardPattern(const QString &text)
-{
-    QString pattern = text.trimmed();
-    if (pattern.isEmpty() || pattern == QLatin1String("*") || pattern == QLatin1String("*.*"))
-        return QString();
-    if (!pattern.contains(QLatin1Char('*')) && !pattern.contains(QLatin1Char('?')))
-        pattern = QLatin1Char('*') + pattern + QLatin1Char('*');
-    return pattern;
-}
-
 bool copyRecursively(const QString &source, const QString &target, QString *error)
 {
     const QFileInfo sourceInfo(source);
@@ -198,6 +200,64 @@ QString displayFolderTitle(const QString &leftPath, const QString &rightPath)
     return QStringLiteral("%1 <-> %2").arg(left, right);
 }
 
+QStringList localPathsFromMime(const QMimeData *mime)
+{
+    QStringList paths;
+    if (!mime || !mime->hasUrls())
+        return paths;
+    for (const QUrl &url : mime->urls()) {
+        if (!url.isLocalFile())
+            continue;
+        const QString path = QDir::cleanPath(url.toLocalFile());
+        if (!path.isEmpty() && !paths.contains(path))
+            paths.append(path);
+    }
+    return paths;
+}
+
+QString sizeModeKey(SizeCompareMode mode)
+{
+    switch (mode) {
+    case SizeCompareMode::Ignore:
+        return QStringLiteral("ignore");
+    case SizeCompareMode::Tolerance:
+        return QStringLiteral("tolerance");
+    case SizeCompareMode::Compare:
+    default:
+        return QStringLiteral("compare");
+    }
+}
+
+SizeCompareMode sizeModeFromKey(const QString &key, SizeCompareMode fallback)
+{
+    if (key == QLatin1String("ignore"))
+        return SizeCompareMode::Ignore;
+    if (key == QLatin1String("tolerance"))
+        return SizeCompareMode::Tolerance;
+    if (key == QLatin1String("compare"))
+        return SizeCompareMode::Compare;
+    return fallback;
+}
+
+QString editTextFromList(const QStringList &list)
+{
+    return list.join(QStringLiteral("; "));
+}
+
+QStringList listFromEditText(const QString &text)
+{
+    QStringList result;
+    const QStringList parts = text.split(QRegularExpression(QStringLiteral("[;|]")),
+                                         Qt::SkipEmptyParts);
+    for (const QString &part : parts) {
+        const QString clean = part.trimmed();
+        if (!clean.isEmpty())
+            result.append(clean);
+    }
+    return result;
+}
+
+
 } // namespace
 
 FolderComparePage::FolderComparePage(const QString &leftPath, const QString &rightPath,
@@ -207,12 +267,23 @@ FolderComparePage::FolderComparePage(const QString &leftPath, const QString &rig
     , m_rightPath(rightPath)
 {
     buildUi();
+
+    QSettings defaultSettings;
+    defaultSettings.beginGroup(QStringLiteral("defaults"));
+    m_options.compareContents =
+        defaultSettings.value(QStringLiteral("folderContentMode"), false).toBool();
+    m_options.timestampToleranceSeconds =
+        defaultSettings.value(QStringLiteral("timestampToleranceSeconds"), 2).toInt();
+    defaultSettings.endGroup();
+    updateContentActions();
+
     setPaths(leftPath, rightPath);
 }
 
 void FolderComparePage::buildUi()
 {
     setObjectName(QStringLiteral("folderComparePage"));
+    setAcceptDrops(true);
 
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
@@ -328,6 +399,19 @@ void FolderComparePage::createToolbar()
         updateFilterState();
         rebuildModels();
     });
+
+    m_syncScrollAction = makeAction(IconKind::UpDown, QStringLiteral("同步滚动"),
+                                    QStringLiteral("两侧同步滚动"));
+    m_syncScrollAction->setCheckable(true);
+    m_syncScrollAction->setChecked(m_syncScrollEnabled);
+    m_syncSelectionAction = makeAction(IconKind::Sync, QStringLiteral("同步选中"),
+                                       QStringLiteral("两侧同步选中行"));
+    m_syncSelectionAction->setCheckable(true);
+    m_syncSelectionAction->setChecked(m_syncSelectionEnabled);
+    connect(m_syncScrollAction, &QAction::toggled, this,
+            [this](bool checked) { setSyncScrollEnabled(checked); });
+    connect(m_syncSelectionAction, &QAction::toggled, this,
+            [this](bool checked) { setSyncSelectionEnabled(checked); });
 
     m_toolBar->addSeparator();
     m_rulesAction = makeAction(IconKind::Rules, QStringLiteral("规则"), QStringLiteral("比较规则"));
@@ -459,6 +543,33 @@ void FolderComparePage::createToolbar()
         rebuildModels();
     });
 
+    m_scanLabel = new QLabel(this);
+    m_scanLabel->setStyleSheet(QStringLiteral("color: #555;"));
+    m_scanLabel->hide();
+    m_toolBar->addWidget(m_scanLabel);
+
+    m_scanBar = new QProgressBar(this);
+    m_scanBar->setRange(0, 0);
+    m_scanBar->setTextVisible(false);
+    m_scanBar->setFixedSize(90, 12);
+    m_scanBar->hide();
+    m_toolBar->addWidget(m_scanBar);
+
+    m_cancelScanAction = new QAction(makeIcon(IconKind::Stop), QStringLiteral("取消"), this);
+    m_cancelScanAction->setToolTip(QStringLiteral("取消比较，保留已完成部分"));
+    m_cancelScanAction->setVisible(false);
+    connect(m_cancelScanAction, &QAction::triggered, this, [this]() {
+        if (m_scanRunning)
+            completeScan(true);
+    });
+    m_toolBar->addAction(m_cancelScanAction);
+
+    m_issuesAction = new QAction(makeIcon(IconKind::Info), QStringLiteral("问题"), this);
+    m_issuesAction->setToolTip(QStringLiteral("查看读取失败的条目"));
+    m_issuesAction->setVisible(false);
+    connect(m_issuesAction, &QAction::triggered, this, &FolderComparePage::showIssuesDialog);
+    m_toolBar->addAction(m_issuesAction);
+
     auto enableInstantPopup = [this](QAction *action) {
         if (auto *button = qobject_cast<QToolButton *>(m_toolBar->widgetForAction(action)))
             button->setPopupMode(QToolButton::InstantPopup);
@@ -557,6 +668,10 @@ QWidget *FolderComparePage::createSidePanel(bool leftSide)
     }
 
     layout->addWidget(statusRow);
+    if (leftSide)
+        m_leftStatusRow = statusRow;
+    else
+        m_rightStatusRow = statusRow;
     return panel;
 }
 
@@ -577,6 +692,11 @@ QTreeView *FolderComparePage::createTreeView(bool leftSide)
     tree->setIconSize(QSize(16, 16));
     tree->setFrameShape(QFrame::NoFrame);
     tree->setContextMenuPolicy(Qt::CustomContextMenu);
+    // 拖入路径可替换当前侧：树上与整页都接受拖放。
+    tree->setAcceptDrops(true);
+    tree->viewport()->setAcceptDrops(true);
+    tree->installEventFilter(this);
+    tree->viewport()->installEventFilter(this);
 
     QFont treeFont = tree->font();
     treeFont.setPointSizeF(8.8);
@@ -731,24 +851,180 @@ QString FolderComparePage::sessionTitle() const
     return displayFolderTitle(m_leftPath, m_rightPath);
 }
 
+void FolderComparePage::setToolBarVisible(bool visible)
+{
+    if (m_toolBar)
+        m_toolBar->setVisible(visible);
+}
+
+void FolderComparePage::setStatusBarVisible(bool visible)
+{
+    if (m_leftStatusRow)
+        m_leftStatusRow->setVisible(visible);
+    if (m_rightStatusRow)
+        m_rightStatusRow->setVisible(visible);
+}
+
+void FolderComparePage::setToolBarIconSize(int size)
+{
+    if (m_toolBar && size > 0)
+        m_toolBar->setIconSize(QSize(size, size));
+}
+
+void FolderComparePage::setEditorFontSize(int pointSize)
+{
+    if (pointSize <= 0)
+        return;
+    m_treeFontSize = pointSize;
+    for (QTreeView *tree : {m_leftTree, m_rightTree}) {
+        if (!tree)
+            continue;
+        QFont font = tree->font();
+        font.setPointSizeF(pointSize);
+        tree->setFont(font);
+    }
+}
+
 void FolderComparePage::runCompare(bool initialLoad)
 {
-    QString error;
+    m_pendingInitialLoad = initialLoad;
+    m_lastCancelled = false;
     m_engine.setOptions(m_options);
-    m_lastCompareOk = m_engine.compare(m_leftPath, m_rightPath, &error);
 
-    if (!m_lastCompareOk && !initialLoad && !error.isEmpty())
-        QMessageBox::warning(this, QStringLiteral("文件夹比较"), error);
-
-    rebuildModels();
-    updateStatusBars();
-
-    if (m_leftCountLabel && !error.isEmpty()) {
-        m_leftCountLabel->setToolTip(error);
-        m_rightCountLabel->setToolTip(error);
+    QString error;
+    try {
+        m_lastCompareOk = m_engine.beginCompare(m_leftPath, m_rightPath, &error);
+    } catch (const std::exception &exception) {
+        m_lastCompareOk = false;
+        error = QString::fromUtf8(exception.what());
+    } catch (...) {
+        m_lastCompareOk = false;
+        error = QStringLiteral("未知错误");
     }
 
+    if (!m_lastCompareOk) {
+        if (!initialLoad && !error.isEmpty())
+            showErrorDialog(this, QStringLiteral("文件夹比较"), error);
+        m_scanRunning = false;
+        showScanProgress(false);
+        rebuildModels();
+        updateStatusBars();
+        if (m_leftCountLabel && !error.isEmpty()) {
+            m_leftCountLabel->setToolTip(error);
+            m_rightCountLabel->setToolTip(error);
+        }
+        emit pathsChanged(m_leftPath, m_rightPath);
+        return;
+    }
+
+    m_scanRunning = true;
+    m_scanLabel->setText(QStringLiteral("正在比较：0 个文件夹"));
+    showScanProgress(true);
+
+    // 小目录一次扫描完成；大目录分片交给定时器，保证界面不阻塞。
+    QElapsedTimer timer;
+    timer.start();
+    try {
+        while (m_engine.stepScan(48)) {
+            if (timer.elapsed() > 40)
+                break;
+        }
+    } catch (const std::exception &exception) {
+        m_engine.cancelScan();
+        showErrorDialog(this, QStringLiteral("文件夹比较"),
+                        QString::fromUtf8(exception.what()));
+    } catch (...) {
+        m_engine.cancelScan();
+        showErrorDialog(this, QStringLiteral("文件夹比较"), QStringLiteral("扫描时发生未知错误"));
+    }
+
+    if (m_engine.scanning()) {
+        if (!m_scanTimer) {
+            m_scanTimer = new QTimer(this);
+            m_scanTimer->setInterval(0);
+            connect(m_scanTimer, &QTimer::timeout, this, &FolderComparePage::scanStep);
+        }
+        updateScanProgress();
+        m_scanTimer->start();
+        return;
+    }
+
+    completeScan(false);
+}
+
+void FolderComparePage::scanStep()
+{
+    if (!m_scanRunning)
+        return;
+
+    QElapsedTimer timer;
+    timer.start();
+    try {
+        while (m_engine.stepScan(24)) {
+            if (timer.elapsed() > 24)
+                break;
+        }
+    } catch (const std::exception &exception) {
+        m_engine.cancelScan();
+        showErrorDialog(this, QStringLiteral("文件夹比较"),
+                        QString::fromUtf8(exception.what()));
+    } catch (...) {
+        m_engine.cancelScan();
+        showErrorDialog(this, QStringLiteral("文件夹比较"), QStringLiteral("扫描时发生未知错误"));
+    }
+
+    if (m_engine.scanning()) {
+        updateScanProgress();
+        return;
+    }
+    completeScan(false);
+}
+
+void FolderComparePage::completeScan(bool cancelled)
+{
+    if (m_scanTimer)
+        m_scanTimer->stop();
+
+    if (cancelled) {
+        m_engine.cancelScan();
+        m_lastCancelled = true;
+    } else {
+        m_engine.finishCompare();
+    }
+
+    m_scanRunning = false;
+    showScanProgress(false);
+    try {
+        rebuildModels();
+        updateStatusBars();
+    } catch (const std::exception &exception) {
+        showErrorDialog(this, QStringLiteral("文件夹比较"),
+                        QString::fromUtf8(exception.what()));
+    } catch (...) {
+        showErrorDialog(this, QStringLiteral("文件夹比较"),
+                        QStringLiteral("生成比较结果时发生未知错误"));
+    }
+    updateIssueActions();
     emit pathsChanged(m_leftPath, m_rightPath);
+}
+
+void FolderComparePage::updateScanProgress()
+{
+    if (m_scanLabel) {
+        m_scanLabel->setText(QStringLiteral("比较中：%1 个文件夹 · %2 个条目")
+                                 .arg(m_engine.scannedDirectories())
+                                 .arg(m_engine.nodeCount()));
+    }
+}
+
+void FolderComparePage::showScanProgress(bool visible)
+{
+    if (m_scanLabel)
+        m_scanLabel->setVisible(visible);
+    if (m_scanBar)
+        m_scanBar->setVisible(visible);
+    if (m_cancelScanAction)
+        m_cancelScanAction->setVisible(visible);
 }
 
 void FolderComparePage::rebuildModels()
@@ -756,9 +1032,17 @@ void FolderComparePage::rebuildModels()
     if (!m_leftModel || !m_rightModel)
         return;
 
-    // 过滤条件变化或刷新后，尽量保留原有选中项。
+    // 过滤条件变化或刷新后，尽量保留原有选中项与滚动位置。
     const QStringList previousLeftSelection = selectedPaths(m_leftTree);
     const QStringList previousRightSelection = selectedPaths(m_rightTree);
+    const int previousLeftScroll = m_leftTree ? m_leftTree->verticalScrollBar()->value() : 0;
+    const int previousRightScroll = m_rightTree ? m_rightTree->verticalScrollBar()->value() : 0;
+    const int restoreLeftScroll = m_pendingLeftScroll >= 0 ? m_pendingLeftScroll
+                                                            : previousLeftScroll;
+    const int restoreRightScroll = m_pendingRightScroll >= 0 ? m_pendingRightScroll
+                                                              : previousRightScroll;
+    m_pendingLeftScroll = -1;
+    m_pendingRightScroll = -1;
 
     m_rebuilding = true;
     m_syncingSelection = true;
@@ -794,11 +1078,8 @@ void FolderComparePage::rebuildModels()
             return cached.value();
 
         bool selfVisible = true;
-        const QString pattern = m_filterEnabled ? m_filterPattern : QString();
-        if (!pattern.trimmed().isEmpty() && pattern != QLatin1String("*")
-            && pattern != QLatin1String("*.*")) {
-            selfVisible = nameMatchesFilter(node->name);
-        }
+        if (!nodeMatchesNameFilter(node))
+            selfVisible = false;
         if (selfVisible && m_statusFilter != StatusFilter::All)
             selfVisible = nodeMatchesStatus(node);
 
@@ -869,6 +1150,14 @@ void FolderComparePage::rebuildModels()
 
     m_syncingSelection = false;
     restoreSelection(previousLeftSelection, previousRightSelection);
+
+    m_syncingScroll = true;
+    if (m_leftTree)
+        m_leftTree->verticalScrollBar()->setValue(restoreLeftScroll);
+    if (m_rightTree)
+        m_rightTree->verticalScrollBar()->setValue(restoreRightScroll);
+    m_syncingScroll = false;
+
     m_rebuilding = false;
     emit stateChanged();
 }
@@ -897,14 +1186,18 @@ QList<QStandardItem *> FolderComparePage::makeRow(const FolderNode *node, bool l
     nameItem->setData(node->status == EntryStatus::Same ? QColor() : statusColor, kStatusColorRole);
 
     if (exists) {
-        nameItem->setText(node->name);
+        nameItem->setText(entry.error.isEmpty() ? node->name
+                                                : node->name + QStringLiteral("  ⚠"));
         const bool orphan = node->status == EntryStatus::LeftOnly
                             || node->status == EntryStatus::RightOnly;
         nameItem->setIcon(makeIcon(entry.isDir ? (orphan ? IconKind::FolderOrphan
                                                          : IconKind::Folder)
                                                : IconKind::File));
         nameItem->setForeground(textColor);
-        nameItem->setToolTip(QDir::toNativeSeparators(entry.path));
+        nameItem->setToolTip(entry.error.isEmpty()
+                                 ? QDir::toNativeSeparators(entry.path)
+                                 : QStringLiteral("%1\n⚠ %2")
+                                       .arg(QDir::toNativeSeparators(entry.path), entry.error));
 
         if (!entry.isDir) {
             sizeItem->setText(formatBytesExact(entry.size));
@@ -1047,7 +1340,7 @@ void FolderComparePage::syncExpansion(const QModelIndex &sourceIndex, bool expan
 
 void FolderComparePage::syncCurrentRow(const QModelIndex &sourceIndex, bool leftSide)
 {
-    if (!sourceIndex.isValid())
+    if (!m_syncSelectionEnabled || !sourceIndex.isValid())
         return;
     const FolderNode *node = nodeForIndex(sourceIndex);
     if (!node)
@@ -1066,13 +1359,39 @@ void FolderComparePage::syncCurrentRow(const QModelIndex &sourceIndex, bool left
 
 void FolderComparePage::syncScroll(int value, bool fromLeft)
 {
-    if (m_syncingScroll)
+    if (!m_syncScrollEnabled || m_syncingScroll)
         return;
     m_syncingScroll = true;
     QTreeView *other = fromLeft ? m_rightTree : m_leftTree;
     if (other)
         other->verticalScrollBar()->setValue(value);
     m_syncingScroll = false;
+    emit stateChanged();
+}
+
+void FolderComparePage::setSyncScrollEnabled(bool enabled)
+{
+    m_syncScrollEnabled = enabled;
+    if (m_syncScrollAction && m_syncScrollAction->isChecked() != enabled) {
+        const QSignalBlocker blocker(m_syncScrollAction);
+        m_syncScrollAction->setChecked(enabled);
+    }
+    if (enabled && m_leftTree && m_rightTree && !m_syncingScroll) {
+        m_syncingScroll = true;
+        m_rightTree->verticalScrollBar()->setValue(
+            m_leftTree->verticalScrollBar()->value());
+        m_syncingScroll = false;
+    }
+    emit stateChanged();
+}
+
+void FolderComparePage::setSyncSelectionEnabled(bool enabled)
+{
+    m_syncSelectionEnabled = enabled;
+    if (m_syncSelectionAction && m_syncSelectionAction->isChecked() != enabled) {
+        const QSignalBlocker blocker(m_syncSelectionAction);
+        m_syncSelectionAction->setChecked(enabled);
+    }
     emit stateChanged();
 }
 
@@ -1176,6 +1495,29 @@ void FolderComparePage::updateStatusBars()
     updateSide(m_rightPath, m_engine.rightFileCount(), m_engine.rightTotalSize(),
                m_engine.rightError(), m_rightCountLabel, m_rightDiskLabel);
 
+    QString summary;
+    if (m_lastCancelled)
+        summary += QStringLiteral("（已取消，仅显示已完成部分）");
+    const QVector<FolderScanIssue> issues = m_engine.issues();
+    if (!issues.isEmpty())
+        summary += QStringLiteral("，%1 项错误").arg(issues.size());
+    if (!summary.isEmpty()) {
+        QStringList lines;
+        for (int i = 0; i < issues.size() && i < 20; ++i) {
+            lines.append(QStringLiteral("[%1] %2：%3")
+                             .arg(issues.at(i).side, issues.at(i).relativePath,
+                                  issues.at(i).message));
+        }
+        if (issues.size() > 20)
+            lines.append(QStringLiteral("…共 %1 项").arg(issues.size()));
+        for (QLabel *label : {m_leftCountLabel, m_rightCountLabel}) {
+            if (!label)
+                continue;
+            label->setText(label->text() + summary);
+            label->setToolTip(lines.join(QLatin1Char('\n')));
+        }
+    }
+
     if (m_engine.truncated() && m_leftCountLabel && m_rightCountLabel) {
         const QString tip = QStringLiteral("目录项超过 %1 个，仅加载了前面的部分。")
                                 .arg(m_options.maxNodes);
@@ -1184,6 +1526,41 @@ void FolderComparePage::updateStatusBars()
     }
 
     emit stateChanged();
+}
+
+void FolderComparePage::updateIssueActions()
+{
+    const int count = m_engine.issues().size();
+    if (!m_issuesAction)
+        return;
+    m_issuesAction->setVisible(count > 0);
+    m_issuesAction->setToolTip(
+        count > 0 ? QStringLiteral("查看 %1 条读取问题").arg(count)
+                  : QStringLiteral("没有读取问题"));
+}
+
+void FolderComparePage::showIssuesDialog()
+{
+    const QVector<FolderScanIssue> issues = m_engine.issues();
+    if (issues.isEmpty()) {
+        QMessageBox::information(this, QStringLiteral("问题"),
+                                 QStringLiteral("没有读取失败的条目。"));
+        return;
+    }
+
+    QStringList lines;
+    lines.reserve(issues.size());
+    for (const FolderScanIssue &issue : issues) {
+        lines.append(QStringLiteral("[%1] %2：%3")
+                         .arg(issue.side, issue.relativePath, issue.message));
+    }
+
+    QMessageBox box(this);
+    box.setWindowTitle(QStringLiteral("读取问题"));
+    box.setIcon(QMessageBox::Warning);
+    box.setText(QStringLiteral("共 %1 条问题，其余条目仍可正常比较。").arg(issues.size()));
+    box.setDetailedText(lines.join(QLatin1Char('\n')));
+    box.exec();
 }
 
 void FolderComparePage::updateFilterState()
@@ -1282,6 +1659,17 @@ QStringList FolderComparePage::selectedPaths(QTreeView *tree) const
         if (!path.isEmpty() && !paths.contains(path))
             paths.append(path);
     }
+
+    // 当前行即使没有显式选中也要保留，刷新后不丢失定位。
+    if (tree->currentIndex().isValid()) {
+        QString path = tree->currentIndex().data(kPathRole).toString();
+        if (path.isEmpty()) {
+            const FolderNode *node = nodeForIndex(tree->currentIndex());
+            path = relativePathForNode(node);
+        }
+        if (!path.isEmpty() && !paths.contains(path))
+            paths.append(path);
+    }
     return paths;
 }
 
@@ -1355,17 +1743,45 @@ bool FolderComparePage::filterNarrows() const
 {
     if (m_statusFilter != StatusFilter::All)
         return true;
-    return m_filterEnabled && !wildcardPattern(m_filterPattern).isEmpty();
+    if (!m_options.includePatterns.isEmpty() || !m_options.excludePatterns.isEmpty()
+        || !m_options.fileTypes.isEmpty())
+        return true;
+    return m_filterEnabled && !FolderCompareEngine::normalizedPattern(m_filterPattern).isEmpty();
 }
 
-bool FolderComparePage::nameMatchesFilter(const QString &name) const
+bool FolderComparePage::nodeMatchesNameFilter(const FolderNode *node) const
 {
-    const QString pattern = wildcardPattern(m_filterPattern);
-    if (pattern.isEmpty())
+    const bool isDir = (node->left.exists && node->left.isDir)
+        || (!node->left.exists && node->right.exists && node->right.isDir);
+
+    // 规则中的名称/类型过滤只作用于文件；文件夹保持可见以便继续浏览。
+    if (isDir) {
+        if (m_filterEnabled
+            && !FolderCompareEngine::nameMatchesAnyPattern(
+                node->name, QStringList{m_filterPattern})) {
+            return false;
+        }
         return true;
-    QRegularExpression expression(QRegularExpression::wildcardToRegularExpression(pattern),
-                                  QRegularExpression::CaseInsensitiveOption);
-    return expression.match(name).hasMatch();
+    }
+
+    if (m_filterEnabled
+        && !FolderCompareEngine::nameMatchesAnyPattern(node->name,
+                                                       QStringList{m_filterPattern})) {
+        return false;
+    }
+    if (!m_options.includePatterns.isEmpty()
+        && !FolderCompareEngine::nameMatchesAnyPattern(node->name, m_options.includePatterns)) {
+        return false;
+    }
+    if (!m_options.excludePatterns.isEmpty()
+        && FolderCompareEngine::nameMatchesAnyPattern(node->name, m_options.excludePatterns)) {
+        return false;
+    }
+    if (!m_options.fileTypes.isEmpty()
+        && !FolderCompareEngine::typeMatchesFilter(node->name, m_options.fileTypes)) {
+        return false;
+    }
+    return true;
 }
 
 bool FolderComparePage::nodeMatchesStatus(const FolderNode *node) const
@@ -1471,7 +1887,21 @@ QJsonObject FolderComparePage::sessionOptions() const
     options.insert(QStringLiteral("compareTimestamps"), m_options.compareTimestamps);
     options.insert(QStringLiteral("timestampToleranceSeconds"), m_options.timestampToleranceSeconds);
     options.insert(QStringLiteral("includeHidden"), m_options.includeHidden);
+    options.insert(QStringLiteral("includeSystem"), m_options.includeSystem);
     options.insert(QStringLiteral("compareContents"), m_options.compareContents);
+    options.insert(QStringLiteral("ignoreEncoding"), m_options.ignoreEncoding);
+    options.insert(QStringLiteral("sizeMode"), sizeModeKey(m_options.sizeMode));
+    options.insert(QStringLiteral("sizeToleranceBytes"), m_options.sizeToleranceBytes);
+    options.insert(QStringLiteral("recursive"), m_options.recursive);
+    options.insert(QStringLiteral("maxDepth"), m_options.maxDepth);
+    options.insert(QStringLiteral("includePatterns"),
+                   QJsonArray::fromStringList(m_options.includePatterns));
+    options.insert(QStringLiteral("excludePatterns"),
+                   QJsonArray::fromStringList(m_options.excludePatterns));
+    options.insert(QStringLiteral("fileTypes"),
+                   QJsonArray::fromStringList(m_options.fileTypes));
+    options.insert(QStringLiteral("syncScroll"), m_syncScrollEnabled);
+    options.insert(QStringLiteral("syncSelection"), m_syncSelectionEnabled);
 
     QString statusKey = QStringLiteral("all");
     switch (m_statusFilter) {
@@ -1516,8 +1946,40 @@ void FolderComparePage::applySessionOptions(const QJsonObject &options)
             .toInt(m_options.timestampToleranceSeconds);
     m_options.includeHidden =
         options.value(QStringLiteral("includeHidden")).toBool(m_options.includeHidden);
+    m_options.includeSystem =
+        options.value(QStringLiteral("includeSystem")).toBool(m_options.includeSystem);
     m_options.compareContents =
         options.value(QStringLiteral("compareContents")).toBool(m_options.compareContents);
+    m_options.ignoreEncoding =
+        options.value(QStringLiteral("ignoreEncoding")).toBool(m_options.ignoreEncoding);
+    m_options.sizeMode = sizeModeFromKey(options.value(QStringLiteral("sizeMode")).toString(),
+                                         m_options.sizeMode);
+    m_options.sizeToleranceBytes =
+        options.value(QStringLiteral("sizeToleranceBytes")).toInt(m_options.sizeToleranceBytes);
+    m_options.recursive = options.value(QStringLiteral("recursive")).toBool(m_options.recursive);
+    m_options.maxDepth = options.value(QStringLiteral("maxDepth")).toInt(m_options.maxDepth);
+
+    const auto readStringList = [&options](const QString &key) {
+        QStringList list;
+        const QJsonArray array = options.value(key).toArray();
+        for (const QJsonValue &value : array) {
+            const QString item = value.toString();
+            if (!item.isEmpty())
+                list.append(item);
+        }
+        return list;
+    };
+    if (options.contains(QStringLiteral("includePatterns")))
+        m_options.includePatterns = readStringList(QStringLiteral("includePatterns"));
+    if (options.contains(QStringLiteral("excludePatterns")))
+        m_options.excludePatterns = readStringList(QStringLiteral("excludePatterns"));
+    if (options.contains(QStringLiteral("fileTypes")))
+        m_options.fileTypes = readStringList(QStringLiteral("fileTypes"));
+
+    m_syncScrollEnabled =
+        options.value(QStringLiteral("syncScroll")).toBool(m_syncScrollEnabled);
+    m_syncSelectionEnabled =
+        options.value(QStringLiteral("syncSelection")).toBool(m_syncSelectionEnabled);
 
     const QJsonValue statusValue = options.value(QStringLiteral("statusFilter"));
     if (statusValue.isString()) {
@@ -1571,7 +2033,30 @@ void FolderComparePage::applySessionOptions(const QJsonObject &options)
     updateStatusActions();
     updateFilterState();
     updateContentActions();
+    updateSyncActions();
     runCompare(true);
+}
+
+void FolderComparePage::setCompareOptions(const FolderCompareOptions &options)
+{
+    m_options = options;
+    m_engine.clearCache();
+    updateContentActions();
+    updateFilterState();
+    updateSyncActions();
+    runCompare(true);
+}
+
+void FolderComparePage::updateSyncActions()
+{
+    if (m_syncScrollAction) {
+        const QSignalBlocker blocker(m_syncScrollAction);
+        m_syncScrollAction->setChecked(m_syncScrollEnabled);
+    }
+    if (m_syncSelectionAction) {
+        const QSignalBlocker blocker(m_syncSelectionAction);
+        m_syncSelectionAction->setChecked(m_syncSelectionEnabled);
+    }
 }
 
 QJsonObject FolderComparePage::viewState() const
@@ -1647,33 +2132,117 @@ void FolderComparePage::showRulesDialog()
 {
     QDialog dialog(this);
     dialog.setWindowTitle(QStringLiteral("文件夹比较规则"));
-    dialog.setMinimumWidth(360);
+    dialog.setMinimumWidth(460);
+    dialog.resize(480, dialog.sizeHint().height());
 
     auto *layout = new QVBoxLayout(&dialog);
-    auto *form = new QFormLayout();
-    form->setLabelAlignment(Qt::AlignLeft);
-    form->setFormAlignment(Qt::AlignLeft | Qt::AlignTop);
+    layout->setContentsMargins(10, 10, 10, 10);
+    layout->setSpacing(8);
 
-    auto *timestamps = new QCheckBox(QStringLiteral("比较时间戳"), &dialog);
+    auto makeForm = [](QGroupBox *group) {
+        auto *form = new QFormLayout(group);
+        form->setLabelAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        form->setFormAlignment(Qt::AlignLeft | Qt::AlignTop);
+        form->setHorizontalSpacing(8);
+        form->setVerticalSpacing(6);
+        return form;
+    };
+
+    auto *nameGroup = new QGroupBox(QStringLiteral("名称与类型"), &dialog);
+    QFormLayout *nameForm = makeForm(nameGroup);
+    auto *includeEdit = new QLineEdit(editTextFromList(m_options.includePatterns), nameGroup);
+    includeEdit->setPlaceholderText(QStringLiteral("例如 *.cpp;*.h;readme*，留空表示全部"));
+    includeEdit->setToolTip(QStringLiteral("支持通配符 * 与 ?，多项用分号分隔"));
+    nameForm->addRow(QStringLiteral("包含"), includeEdit);
+
+    auto *excludeEdit = new QLineEdit(editTextFromList(m_options.excludePatterns), nameGroup);
+    excludeEdit->setPlaceholderText(QStringLiteral("例如 *.tmp;*.bak;.git"));
+    nameForm->addRow(QStringLiteral("排除"), excludeEdit);
+
+    auto *typeEdit = new QLineEdit(editTextFromList(m_options.fileTypes), nameGroup);
+    typeEdit->setPlaceholderText(QStringLiteral("例如 cpp;h;lua，留空表示全部"));
+    typeEdit->setToolTip(QStringLiteral("按扩展名过滤文件；文件夹始终显示"));
+    nameForm->addRow(QStringLiteral("文件类型"), typeEdit);
+    layout->addWidget(nameGroup);
+
+    auto *timeGroup = new QGroupBox(QStringLiteral("时间"), &dialog);
+    QFormLayout *timeForm = makeForm(timeGroup);
+    auto *timestamps = new QCheckBox(QStringLiteral("比较时间戳"), timeGroup);
     timestamps->setChecked(m_options.compareTimestamps);
-    form->addRow(QStringLiteral("时间"), timestamps);
+    timeForm->addRow(QString(), timestamps);
 
-    auto *tolerance = new QSpinBox(&dialog);
-    tolerance->setRange(0, 3600);
+    auto *tolerance = new QSpinBox(timeGroup);
+    tolerance->setRange(0, 86400);
     tolerance->setSuffix(QStringLiteral(" 秒"));
     tolerance->setValue(m_options.timestampToleranceSeconds);
-    form->addRow(QStringLiteral("时间容差"), tolerance);
+    timeForm->addRow(QStringLiteral("时间容差"), tolerance);
+    layout->addWidget(timeGroup);
 
-    auto *hidden = new QCheckBox(QStringLiteral("包含隐藏文件与文件夹"), &dialog);
+    auto *sizeGroup = new QGroupBox(QStringLiteral("大小"), &dialog);
+    QFormLayout *sizeForm = makeForm(sizeGroup);
+    auto *sizeModeCombo = new QComboBox(sizeGroup);
+    sizeModeCombo->addItem(QStringLiteral("精确比较大小"), int(SizeCompareMode::Compare));
+    sizeModeCombo->addItem(QStringLiteral("忽略大小"), int(SizeCompareMode::Ignore));
+    sizeModeCombo->addItem(QStringLiteral("允许差值"), int(SizeCompareMode::Tolerance));
+    sizeModeCombo->setCurrentIndex(sizeModeCombo->findData(int(m_options.sizeMode)));
+    sizeForm->addRow(QStringLiteral("比较方式"), sizeModeCombo);
+
+    auto *sizeTolerance = new QSpinBox(sizeGroup);
+    sizeTolerance->setRange(0, 1024 * 1024 * 1024);
+    sizeTolerance->setSingleStep(1024);
+    sizeTolerance->setSuffix(QStringLiteral(" 字节"));
+    sizeTolerance->setValue(m_options.sizeToleranceBytes);
+    sizeForm->addRow(QStringLiteral("大小容差"), sizeTolerance);
+    sizeTolerance->setEnabled(m_options.sizeMode == SizeCompareMode::Tolerance);
+    connect(sizeModeCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), sizeTolerance,
+            [sizeModeCombo, sizeTolerance](int) {
+                sizeTolerance->setEnabled(sizeModeCombo->currentData().toInt()
+                                          == int(SizeCompareMode::Tolerance));
+            });
+    layout->addWidget(sizeGroup);
+
+    auto *scopeGroup = new QGroupBox(QStringLiteral("范围"), &dialog);
+    QFormLayout *scopeForm = makeForm(scopeGroup);
+    auto *hidden = new QCheckBox(QStringLiteral("包含隐藏文件与文件夹"), scopeGroup);
     hidden->setChecked(m_options.includeHidden);
-    form->addRow(QStringLiteral("隐藏项"), hidden);
+    scopeForm->addRow(QString(), hidden);
 
-    auto *contents = new QCheckBox(QStringLiteral("逐字节比较文件内容"), &dialog);
+    auto *system = new QCheckBox(QStringLiteral("包含系统文件"), scopeGroup);
+    system->setChecked(m_options.includeSystem);
+    scopeForm->addRow(QString(), system);
+
+    auto *recursive = new QCheckBox(QStringLiteral("包含子文件夹"), scopeGroup);
+    recursive->setChecked(m_options.recursive);
+    scopeForm->addRow(QString(), recursive);
+
+    auto *depth = new QSpinBox(scopeGroup);
+    depth->setRange(0, 64);
+    depth->setSpecialValueText(QStringLiteral("不限"));
+    depth->setValue(m_options.maxDepth);
+    scopeForm->addRow(QStringLiteral("最大深度"), depth);
+    depth->setEnabled(m_options.recursive);
+    connect(recursive, &QCheckBox::toggled, depth, &QWidget::setEnabled);
+    layout->addWidget(scopeGroup);
+
+    auto *contentGroup = new QGroupBox(QStringLiteral("内容"), &dialog);
+    QFormLayout *contentForm = makeForm(contentGroup);
+    auto *contents = new QCheckBox(QStringLiteral("逐字节比较文件内容"), contentGroup);
     contents->setChecked(m_options.compareContents);
-    contents->setToolTip(QStringLiteral("关闭时按大小与时间戳判断，与 Beyond Compare 默认方式一致。"));
-    form->addRow(QStringLiteral("内容"), contents);
+    contents->setToolTip(
+        QStringLiteral("关闭时按大小与时间戳判断，与 Beyond Compare 默认方式一致。"));
+    contentForm->addRow(QString(), contents);
 
-    layout->addLayout(form);
+    auto *ignoreEncoding =
+        new QCheckBox(QStringLiteral("编码无关（按文本内容比较）"), contentGroup);
+    ignoreEncoding->setChecked(m_options.ignoreEncoding);
+    ignoreEncoding->setToolTip(
+        QStringLiteral("按 BOM 或常见编码解码后比较，忽略 UTF-8 / UTF-16 / GB18030 等编码差异。"));
+    contentForm->addRow(QString(), ignoreEncoding);
+    ignoreEncoding->setEnabled(m_options.compareContents);
+    connect(contents, &QCheckBox::toggled, ignoreEncoding, &QWidget::setEnabled);
+    layout->addWidget(contentGroup);
+
+    layout->addStretch(1);
 
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
     layout->addWidget(buttons);
@@ -1686,7 +2255,18 @@ void FolderComparePage::showRulesDialog()
     m_options.compareTimestamps = timestamps->isChecked();
     m_options.timestampToleranceSeconds = tolerance->value();
     m_options.includeHidden = hidden->isChecked();
+    m_options.includeSystem = system->isChecked();
     m_options.compareContents = contents->isChecked();
+    m_options.ignoreEncoding = ignoreEncoding->isChecked();
+    m_options.sizeMode = SizeCompareMode(sizeModeCombo->currentData().toInt());
+    m_options.sizeToleranceBytes = sizeTolerance->value();
+    m_options.recursive = recursive->isChecked();
+    m_options.maxDepth = depth->value();
+    m_options.includePatterns = listFromEditText(includeEdit->text());
+    m_options.excludePatterns = listFromEditText(excludeEdit->text());
+    m_options.fileTypes = listFromEditText(typeEdit->text());
+
+    m_engine.clearCache();
     updateContentActions();
     refreshCompare();
 }
@@ -1987,4 +2567,134 @@ void FolderComparePage::deleteSelection()
                                  .arg(failures.size())
                                  .arg(failures.mid(0, 12).join(QLatin1Char('\n'))));
     }
+}
+
+void FolderComparePage::dragEnterEvent(QDragEnterEvent *event)
+{
+    if (localPathsFromMime(event->mimeData()).isEmpty()) {
+        event->ignore();
+        return;
+    }
+    event->acceptProposedAction();
+}
+
+void FolderComparePage::dragLeaveEvent(QDragLeaveEvent *event)
+{
+    ComparePage::dragLeaveEvent(event);
+}
+
+void FolderComparePage::dropEvent(QDropEvent *event)
+{
+    const QStringList paths = localPathsFromMime(event->mimeData());
+    if (paths.isEmpty()) {
+        event->ignore();
+        return;
+    }
+    event->acceptProposedAction();
+
+    if (paths.size() >= 2) {
+        // 一次拖入两个路径：左右两侧同时替换。
+        applyDroppedPaths(paths.mid(0, 2), true);
+        return;
+    }
+
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+    const int dropX = int(event->position().x());
+#else
+    const int dropX = event->pos().x();
+#endif
+    applyDroppedPaths(paths, dropX < width() / 2);
+}
+
+bool FolderComparePage::eventFilter(QObject *watched, QEvent *event)
+{
+    QTreeView *tree = nullptr;
+    if (m_leftTree && (watched == m_leftTree || watched == m_leftTree->viewport()))
+        tree = m_leftTree;
+    else if (m_rightTree && (watched == m_rightTree || watched == m_rightTree->viewport()))
+        tree = m_rightTree;
+
+    if (!tree)
+        return ComparePage::eventFilter(watched, event);
+
+    if (event->type() == QEvent::DragEnter) {
+        auto *dragEvent = static_cast<QDragEnterEvent *>(event);
+        if (!localPathsFromMime(dragEvent->mimeData()).isEmpty()) {
+            dragEvent->acceptProposedAction();
+            return true;
+        }
+    } else if (event->type() == QEvent::Drop) {
+        auto *dropEvent = static_cast<QDropEvent *>(event);
+        const QStringList paths = localPathsFromMime(dropEvent->mimeData());
+        if (!paths.isEmpty()) {
+            dropEvent->acceptProposedAction();
+            applyDroppedPaths(paths, tree == m_leftTree);
+            return true;
+        }
+    }
+    return ComparePage::eventFilter(watched, event);
+}
+
+void FolderComparePage::applyDroppedPaths(const QStringList &paths, bool leftSide)
+{
+    if (paths.isEmpty())
+        return;
+
+    if (paths.size() >= 2) {
+        const QString first = QDir::cleanPath(paths.at(0));
+        const QString second = QDir::cleanPath(paths.at(1));
+        const QFileInfo firstInfo(first);
+        const QFileInfo secondInfo(second);
+        if (firstInfo.isFile() && secondInfo.isFile()) {
+            emit textCompareRequested(first, second);
+            return;
+        }
+        if (!firstInfo.isDir() || !secondInfo.isDir()) {
+            QMessageBox::information(this, QStringLiteral("拖入路径"),
+                                     QStringLiteral("两个路径需要同为文件夹或同为文件。"));
+            return;
+        }
+        setBothPaths(first, second);
+        return;
+    }
+
+    const QString path = QDir::cleanPath(paths.first());
+    const QFileInfo info(path);
+    if (!info.exists()) {
+        QMessageBox::information(this, QStringLiteral("拖入路径"),
+                                 QStringLiteral("路径不存在：%1")
+                                     .arg(QDir::toNativeSeparators(path)));
+        return;
+    }
+    if (info.isDir()) {
+        navigateSide(leftSide, path);
+        return;
+    }
+
+    const QString otherPath = leftSide ? m_rightPath : m_leftPath;
+    if (QFileInfo(otherPath).isFile()) {
+        if (leftSide)
+            emit textCompareRequested(path, otherPath);
+        else
+            emit textCompareRequested(otherPath, path);
+        return;
+    }
+
+    QMessageBox::information(
+        this, QStringLiteral("拖入路径"),
+        QStringLiteral("文件夹比较只接受文件夹；拖入的文件可在文本比较中使用。"));
+}
+
+void FolderComparePage::setBothPaths(const QString &left, const QString &right)
+{
+    m_leftPath = QDir::fromNativeSeparators(left.trimmed());
+    m_rightPath = QDir::fromNativeSeparators(right.trimmed());
+    if (m_leftPathBar)
+        m_leftPathBar->setPath(m_leftPath);
+    if (m_rightPathBar)
+        m_rightPathBar->setPath(m_rightPath);
+
+    m_expandedPaths.clear();
+    m_initialExpansionDone = false;
+    runCompare(true);
 }
