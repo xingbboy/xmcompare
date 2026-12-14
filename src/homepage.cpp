@@ -10,6 +10,7 @@
 #include <QFileInfo>
 #include <QFont>
 #include <QFrame>
+#include <QHash>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>

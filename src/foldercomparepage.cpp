@@ -1328,7 +1328,10 @@ void FolderComparePage::applySessionOptions(const QJsonObject &options)
 QJsonObject FolderComparePage::viewState() const
 {
     QJsonObject state;
-    QStringList expandedPaths(m_expandedPaths.begin(), m_expandedPaths.end());
+    QStringList expandedPaths;
+    expandedPaths.reserve(m_expandedPaths.size());
+    for (const QString &path : m_expandedPaths)
+        expandedPaths.append(path);
     std::sort(expandedPaths.begin(), expandedPaths.end());
     state.insert(QStringLiteral("expanded"), QJsonArray::fromStringList(expandedPaths));
     state.insert(QStringLiteral("leftScroll"),

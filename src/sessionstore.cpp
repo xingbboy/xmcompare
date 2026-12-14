@@ -10,10 +10,30 @@
 #include <QUuid>
 
 #include <algorithm>
+#include <string>
+
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#endif
 
 namespace {
 
 constexpr int kMaxSessions = 60;
+
+#ifdef Q_OS_WIN
+// 用宽字符 API 读取 APPDATA，避免用户名含非 ANSI 字符时 qgetenv 走本地 8 位编码而丢字符。
+QString windowsAppDataDirectory()
+{
+    const DWORD needed = GetEnvironmentVariableW(L"APPDATA", nullptr, 0);
+    if (needed > 1) {
+        std::wstring buffer(static_cast<size_t>(needed), L'\0');
+        const DWORD written = GetEnvironmentVariableW(L"APPDATA", &buffer[0], needed);
+        if (written > 0 && written < needed)
+            return QString::fromWCharArray(buffer.c_str(), static_cast<int>(written));
+    }
+    return QString();
+}
+#endif
 
 QString typeKey(SessionType type)
 {
@@ -43,7 +63,7 @@ QString fileNameForId(const QString &id)
 QString SessionStore::sessionsDirectory()
 {
 #ifdef Q_OS_WIN
-    QString base = qEnvironmentVariable("APPDATA");
+    QString base = windowsAppDataDirectory();
     if (base.isEmpty())
         base = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
     else
@@ -159,8 +179,10 @@ SessionInfo SessionStore::touch(SessionType type, const QString &leftPath, const
         info.leftPath = leftPath;
         info.rightPath = rightPath;
         const SessionInfo copy = info;
-        if (i != 0)
-            m_sessions.move(i, 0);
+        if (i != 0) {
+            m_sessions.removeAt(i);
+            m_sessions.prepend(copy);
+        }
         return copy;
     }
 

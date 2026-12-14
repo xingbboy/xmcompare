@@ -19,6 +19,7 @@
 #include <QFontMetricsF>
 #include <QFormLayout>
 #include <QFrame>
+#include <QHash>
 #include <QHBoxLayout>
 #include <QInputDialog>
 #include <QLabel>
@@ -1178,11 +1179,11 @@ void TextComparePage::scrollEditorToBlock(CodeEditor *editor, int blockNumber)
     QTextCursor cursor(block);
     editor->setTextCursor(cursor);
 
-    const qreal top = editor->blockTop(blockNumber);
-    if (top < 0)
-        return;
-    const int target = qMax(0, qRound(top) - editor->viewport()->height() / 2);
-    editor->verticalScrollBar()->setValue(target);
+    // 用 cursorRect（Qt 5/Qt 6 都是公开接口）换算出精确的滚动位置，
+    // 避免 centerCursor 在文档末尾或分段加载过程中定位偏移。
+    const QRect rect = editor->cursorRect(cursor);
+    const int delta = rect.top() - editor->viewport()->height() / 2;
+    editor->verticalScrollBar()->setValue(editor->verticalScrollBar()->value() + delta);
 }
 
 void TextComparePage::goToSection(int delta)

@@ -6,9 +6,26 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
 
-find_package(Qt6 6.2 REQUIRED COMPONENTS Widgets)
+# 同时支持 Qt 5.15 LTS 与 Qt 6：默认优先 Qt6，找不到时回退 Qt5；
+# 可用 -DXMCOMPARE_QT_MAJOR=5 强制选用 Qt5（Windows 7 构建时常用）。
+set(XMCOMPARE_QT_MAJOR "" CACHE STRING "指定 Qt 主版本（5 或 6），留空则优先 Qt6")
 
-qt_add_executable(xmcompare
+if(XMCOMPARE_QT_MAJOR)
+    find_package(Qt${XMCOMPARE_QT_MAJOR} REQUIRED COMPONENTS Widgets)
+    set(QT_VERSION_MAJOR ${XMCOMPARE_QT_MAJOR})
+else()
+    find_package(QT NAMES Qt6 Qt5 REQUIRED COMPONENTS Widgets)
+    find_package(Qt${QT_VERSION_MAJOR} REQUIRED COMPONENTS Widgets)
+endif()
+
+if(QT_VERSION_MAJOR EQUAL 5 AND Qt5_VERSION VERSION_LESS 5.15)
+    message(FATAL_ERROR "需要 Qt 5.15 或更高版本（当前 ${Qt5_VERSION}）。")
+endif()
+if(QT_VERSION_MAJOR EQUAL 6 AND Qt6_VERSION VERSION_LESS 6.2)
+    message(FATAL_ERROR "需要 Qt 6.2 或更高版本（当前 ${Qt6_VERSION}）。")
+endif()
+
+set(XMCOMPARE_SOURCES
     src/main.cpp
     src/common.cpp
     src/common.h
@@ -35,7 +52,13 @@ qt_add_executable(xmcompare
     src/mainwindow.h
 )
 
-target_link_libraries(xmcompare PRIVATE Qt6::Widgets)
+if(QT_VERSION_MAJOR EQUAL 6)
+    qt_add_executable(xmcompare ${XMCOMPARE_SOURCES})
+else()
+    add_executable(xmcompare ${XMCOMPARE_SOURCES})
+endif()
+
+target_link_libraries(xmcompare PRIVATE Qt${QT_VERSION_MAJOR}::Widgets)
 
 if(MSVC)
     target_compile_options(xmcompare PRIVATE /utf-8)

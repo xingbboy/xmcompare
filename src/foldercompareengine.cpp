@@ -175,7 +175,10 @@ void FolderCompareEngine::scanDirectory(FolderNode *parent, const FolderEntry &l
     for (auto it = rightEntries.constBegin(); it != rightEntries.constEnd(); ++it)
         keys.insert(it.key());
 
-    QStringList sortedKeys(keys.begin(), keys.end());
+    QStringList sortedKeys;
+    sortedKeys.reserve(keys.size());
+    for (const QString &key : keys)
+        sortedKeys.append(key);
     std::sort(sortedKeys.begin(), sortedKeys.end(), [&](const QString &a, const QString &b) {
         const QFileInfo leftA = leftEntries.value(a);
         const QFileInfo rightA = rightEntries.value(a);

@@ -2,6 +2,7 @@
 
 #include <QApplication>
 #include <QFileInfo>
+#include <QFontDatabase>
 #include <QLocale>
 #include <QStyleFactory>
 
@@ -140,9 +141,37 @@ void applyAppStyle(QApplication &app)
 {
     app.setStyle(QStyleFactory::create(QStringLiteral("Fusion")));
 
+    // Windows 7 自带 Segoe UI 与微软雅黑；按顺序挑选本机实际存在的字体作为回退链，
+    // 避免样式表里的 font-family 列表在 Qt 5 上只取第一个字体。
+    const QStringList candidates = {
+        QStringLiteral("Segoe UI"),
+        QStringLiteral("Microsoft YaHei UI"),
+        QStringLiteral("Microsoft YaHei"),
+        QStringLiteral("SimSun"),
+        QStringLiteral("Noto Sans CJK SC"),
+        QStringLiteral("DejaVu Sans")
+    };
+    QFontDatabase database;
+    const QStringList available = database.families();
+    QStringList families;
+    for (const QString &candidate : candidates) {
+        if (available.contains(candidate, Qt::CaseInsensitive))
+            families.append(candidate);
+    }
+
+    QFont appFont = app.font();
+    if (!families.isEmpty()) {
+#if QT_VERSION >= QT_VERSION_CHECK(5, 13, 0)
+        appFont.setFamilies(families);
+#else
+        appFont.setFamily(families.first());
+#endif
+    }
+    appFont.setPointSizeF(9.0);
+    app.setFont(appFont);
+
     app.setStyleSheet(QStringLiteral(R"(
 QWidget {
-    font-family: "Segoe UI", "Microsoft YaHei UI", "Noto Sans CJK SC", sans-serif;
     font-size: 9pt;
     color: #1f2328;
 }

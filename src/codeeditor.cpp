@@ -6,6 +6,7 @@
 #include <QResizeEvent>
 #include <QScrollBar>
 #include <QTextBlock>
+#include <QTextEdit>
 
 #include <algorithm>
 
@@ -37,7 +38,8 @@ namespace {
 
 QString preferredMonoFamily()
 {
-    const QStringList families = QFontDatabase::families();
+    QFontDatabase database;
+    const QStringList families = database.families();
     const QStringList candidates = {
         QStringLiteral("Consolas"),
         QStringLiteral("Cascadia Mono"),
@@ -159,14 +161,6 @@ int CodeEditor::blockForLineNumber(int lineNumber) const
             return i;
     }
     return 0;
-}
-
-qreal CodeEditor::blockTop(int blockNumber) const
-{
-    const QTextBlock block = document()->findBlockByNumber(blockNumber);
-    if (!block.isValid())
-        return -1;
-    return blockBoundingRect(block).top();
 }
 
 void CodeEditor::setDiffHighlights(const QSet<int> &changedBlocks, const QSet<int> &minorBlocks,

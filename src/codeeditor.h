@@ -24,7 +24,6 @@ public:
     void setLineNumberMap(const QVector<int> &lineNumbers);
     int lineNumberForBlock(int blockNumber) const;
     int blockForLineNumber(int lineNumber) const;
-    qreal blockTop(int blockNumber) const;
 
     void setDiffHighlights(const QSet<int> &changedBlocks, const QSet<int> &minorBlocks,
                            const QHash<int, QVector<InlineSpan>> &changedSpans = {},

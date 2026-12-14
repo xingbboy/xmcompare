@@ -6,7 +6,12 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QPair>
+
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
 #include <QStringConverter>
+#else
+#include <QTextCodec>
+#endif
 
 #include <algorithm>
 #include <vector>
@@ -68,12 +73,30 @@ QString detectEol(const QByteArray &raw)
     return QStringLiteral("混合");
 }
 
-QString decodeWithDecoder(QStringDecoder &decoder, const QByteArray &data, bool *ok)
+// Qt 6 使用 QStringConverter，Qt 5 使用 QTextCodec；这里统一成“解码是否成功”。
+QString decodeWithCodec(const QByteArray &data, const QByteArray &codecName, bool *ok)
 {
-    QString text = decoder.decode(data);
-    *ok = !decoder.hasError();
+    *ok = false;
+    QString text;
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+    QStringDecoder decoder(codecName.constData());
+    if (!decoder.isValid())
+        return QString();
+    text = decoder.decode(data);
+    if (decoder.hasError())
+        return QString();
+#else
+    QTextCodec *codec = QTextCodec::codecForName(codecName);
+    if (!codec)
+        return QString();
+    QTextCodec::ConverterState state;
+    text = codec->toUnicode(data.constData(), data.size(), &state);
+    if (state.invalidChars > 0)
+        return QString();
+#endif
     if (!text.isEmpty() && text.at(0) == QChar(0xfeff))
         text.remove(0, 1);
+    *ok = true;
     return text;
 }
 
@@ -83,37 +106,28 @@ QString decodeBytes(const QByteArray &raw, const QString &encodingOverride, QStr
     const bool useOverride = !overrideName.isEmpty() && overrideName != QStringLiteral("自动");
 
     if (useOverride) {
-        bool ok = true;
+        bool ok = false;
         if (overrideName == QLatin1String("UTF-8")) {
-            QStringDecoder decoder(QStringDecoder::Utf8);
             QByteArray data = raw;
             if (data.startsWith("\xEF\xBB\xBF"))
                 data.remove(0, 3);
-            QString text = decodeWithDecoder(decoder, data, &ok);
+            const QString text = decodeWithCodec(data, QByteArrayLiteral("UTF-8"), &ok);
             if (ok) {
                 *encodingName = QStringLiteral("UTF-8");
                 return text;
             }
-        } else if (overrideName == QLatin1String("UTF-16")) {
-            const bool bigEndian = raw.startsWith("\xFE\xFF");
-            QStringDecoder decoder(bigEndian ? QStringDecoder::Utf16BE : QStringDecoder::Utf16LE);
-            QByteArray data = raw;
-            if (data.startsWith("\xFF\xFE") || data.startsWith("\xFE\xFF"))
-                data.remove(0, 2);
-            QString text = decodeWithDecoder(decoder, data, &ok);
-            if (ok) {
-                *encodingName = QStringLiteral("UTF-16");
-                return text;
-            }
-        } else if (overrideName == QLatin1String("UTF-16 LE")
+        } else if (overrideName == QLatin1String("UTF-16")
+                   || overrideName == QLatin1String("UTF-16 LE")
                    || overrideName == QLatin1String("UTF-16 BE")) {
-            QStringDecoder decoder(overrideName.endsWith(QLatin1String("BE"))
-                                       ? QStringDecoder::Utf16BE
-                                       : QStringDecoder::Utf16LE);
+            bool bigEndian = overrideName.endsWith(QLatin1String("BE"));
+            if (overrideName == QLatin1String("UTF-16"))
+                bigEndian = raw.startsWith("\xFE\xFF");
             QByteArray data = raw;
             if (data.startsWith("\xFF\xFE") || data.startsWith("\xFE\xFF"))
                 data.remove(0, 2);
-            QString text = decodeWithDecoder(decoder, data, &ok);
+            const QString text = decodeWithCodec(
+                data, bigEndian ? QByteArrayLiteral("UTF-16BE") : QByteArrayLiteral("UTF-16LE"),
+                &ok);
             if (ok) {
                 *encodingName = overrideName;
                 return text;
@@ -122,21 +136,17 @@ QString decodeBytes(const QByteArray &raw, const QString &encodingOverride, QStr
             *encodingName = QStringLiteral("Latin-1");
             return QString::fromLatin1(raw);
         } else {
-            QStringDecoder decoder(overrideName.toUtf8().constData());
-            if (decoder.isValid()) {
-                QString text = decodeWithDecoder(decoder, raw, &ok);
-                if (ok) {
-                    *encodingName = overrideName;
-                    return text;
-                }
+            const QString text = decodeWithCodec(raw, overrideName.toUtf8(), &ok);
+            if (ok) {
+                *encodingName = overrideName;
+                return text;
             }
         }
     }
 
     if (raw.startsWith("\xEF\xBB\xBF")) {
-        QStringDecoder decoder(QStringDecoder::Utf8);
         bool ok = false;
-        QString text = decodeWithDecoder(decoder, raw.mid(3), &ok);
+        const QString text = decodeWithCodec(raw.mid(3), QByteArrayLiteral("UTF-8"), &ok);
         if (ok) {
             *encodingName = QStringLiteral("UTF-8");
             return text;
@@ -145,9 +155,10 @@ QString decodeBytes(const QByteArray &raw, const QString &encodingOverride, QStr
 
     if (raw.startsWith("\xFF\xFE") || raw.startsWith("\xFE\xFF")) {
         const bool littleEndian = raw.startsWith("\xFF\xFE");
-        QStringDecoder decoder(littleEndian ? QStringDecoder::Utf16LE : QStringDecoder::Utf16BE);
         bool ok = false;
-        QString text = decodeWithDecoder(decoder, raw.mid(2), &ok);
+        const QString text = decodeWithCodec(
+            raw.mid(2),
+            littleEndian ? QByteArrayLiteral("UTF-16LE") : QByteArrayLiteral("UTF-16BE"), &ok);
         if (ok) {
             *encodingName = littleEndian ? QStringLiteral("UTF-16 LE") : QStringLiteral("UTF-16 BE");
             return text;
@@ -155,9 +166,8 @@ QString decodeBytes(const QByteArray &raw, const QString &encodingOverride, QStr
     }
 
     {
-        QStringDecoder decoder(QStringDecoder::Utf8);
         bool ok = false;
-        QString text = decodeWithDecoder(decoder, raw, &ok);
+        const QString text = decodeWithCodec(raw, QByteArrayLiteral("UTF-8"), &ok);
         if (ok) {
             *encodingName = QStringLiteral("UTF-8");
             return text;
@@ -165,14 +175,11 @@ QString decodeBytes(const QByteArray &raw, const QString &encodingOverride, QStr
     }
 
     {
-        QStringDecoder decoder("GB18030");
-        if (decoder.isValid()) {
-            bool ok = false;
-            QString text = decodeWithDecoder(decoder, raw, &ok);
-            if (ok) {
-                *encodingName = QStringLiteral("GB18030");
-                return text;
-            }
+        bool ok = false;
+        const QString text = decodeWithCodec(raw, QByteArrayLiteral("GB18030"), &ok);
+        if (ok) {
+            *encodingName = QStringLiteral("GB18030");
+            return text;
         }
     }
 
