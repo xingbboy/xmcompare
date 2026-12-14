@@ -1,0 +1,607 @@
+#include "homepage.h"
+
+#include "icons.h"
+
+#include <QDir>
+#include <QDragEnterEvent>
+#include <QDragLeaveEvent>
+#include <QDropEvent>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QFont>
+#include <QFrame>
+#include <QHBoxLayout>
+#include <QHeaderView>
+#include <QLabel>
+#include <QMenu>
+#include <QMessageBox>
+#include <QMimeData>
+#include <QPushButton>
+#include <QStyle>
+#include <QToolButton>
+#include <QTreeWidget>
+#include <QUrl>
+#include <QVBoxLayout>
+
+#include <algorithm>
+
+class PathDropZone : public QFrame {
+    Q_OBJECT
+
+public:
+    explicit PathDropZone(bool leftSide, QWidget *parent = nullptr)
+        : QFrame(parent)
+        , m_leftSide(leftSide)
+    {
+        setObjectName(QStringLiteral("pathDropZone"));
+        setAcceptDrops(true);
+        setAttribute(Qt::WA_StyledBackground, true);
+        setMinimumHeight(178);
+        setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        setStyleSheet(QStringLiteral(
+            "QFrame#pathDropZone { background: #fbfcfd; border: 2px dashed #b9c6d4;"
+            " border-radius: 5px; }"
+            "QFrame#pathDropZone[dragActive=\"true\"] { background: #e8f2fd;"
+            " border-color: #4a90d9; }"
+            "QFrame#pathDropZone[filled=\"true\"] { background: #f5faff;"
+            " border: 1px solid #9fc2e6; }"
+            "QLabel { background: transparent; }"));
+
+        auto *layout = new QVBoxLayout(this);
+        layout->setContentsMargins(12, 10, 12, 10);
+        layout->setSpacing(6);
+
+        auto *iconLabel = new QLabel(this);
+        iconLabel->setPixmap(makeIcon(IconKind::CompareFolder).pixmap(40, 40));
+        iconLabel->setAlignment(Qt::AlignCenter);
+        layout->addWidget(iconLabel);
+
+        m_titleLabel = new QLabel(leftSide ? QStringLiteral("左侧") : QStringLiteral("右侧"), this);
+        QFont titleFont = m_titleLabel->font();
+        titleFont.setPointSizeF(10.0);
+        titleFont.setBold(true);
+        m_titleLabel->setFont(titleFont);
+        m_titleLabel->setAlignment(Qt::AlignCenter);
+        layout->addWidget(m_titleLabel);
+
+        auto *hint = new QLabel(QStringLiteral("拖放文件夹或文件到此处"), this);
+        hint->setStyleSheet(QStringLiteral("color: #7a828b;"));
+        hint->setAlignment(Qt::AlignCenter);
+        layout->addWidget(hint);
+
+        m_pathLabel = new QLabel(QStringLiteral("尚未选择"), this);
+        m_pathLabel->setStyleSheet(QStringLiteral("color: #8a9098;"));
+        m_pathLabel->setAlignment(Qt::AlignCenter);
+        m_pathLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        layout->addWidget(m_pathLabel);
+
+        auto *browseButton = new QToolButton(this);
+        browseButton->setText(QStringLiteral("浏览…"));
+        browseButton->setIcon(makeIcon(IconKind::Browse));
+        browseButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+        browseButton->setIconSize(QSize(16, 16));
+        browseButton->setPopupMode(QToolButton::InstantPopup);
+
+        auto *browseMenu = new QMenu(browseButton);
+        browseMenu->addAction(QStringLiteral("选择文件夹…"), this, [this]() {
+            const QString start = m_path.isEmpty() ? QDir::homePath() : m_path;
+            const QString path = QFileDialog::getExistingDirectory(
+                this, m_leftSide ? QStringLiteral("选择左侧文件夹")
+                                 : QStringLiteral("选择右侧文件夹"),
+                start);
+            if (!path.isEmpty())
+                setPath(path);
+        });
+        browseMenu->addAction(QStringLiteral("选择文件…"), this, [this]() {
+            const QString start = m_path.isEmpty() ? QDir::homePath()
+                                                   : QFileInfo(m_path).absolutePath();
+            const QString path = QFileDialog::getOpenFileName(
+                this, m_leftSide ? QStringLiteral("选择左侧文件")
+                                 : QStringLiteral("选择右侧文件"),
+                start);
+            if (!path.isEmpty())
+                setPath(path);
+        });
+        browseButton->setMenu(browseMenu);
+        browseButton->setStyleSheet(QStringLiteral(
+            "QToolButton { background: #ffffff; border: 1px solid #c3ccd6; border-radius: 3px;"
+            " padding: 3px 12px; }"
+            "QToolButton:hover { border-color: #7fa9d5; background: #f3f9ff; }"));
+        layout->addWidget(browseButton, 0, Qt::AlignHCenter);
+    }
+
+    void setPath(const QString &path)
+    {
+        const QString clean = path.trimmed();
+        if (clean == m_path)
+            return;
+        m_path = clean;
+        if (m_path.isEmpty()) {
+            m_pathLabel->setText(QStringLiteral("尚未选择"));
+            m_pathLabel->setStyleSheet(QStringLiteral("color: #8a9098;"));
+            m_pathLabel->setToolTip(QString());
+        } else {
+            m_pathLabel->setText(QDir::toNativeSeparators(m_path));
+            m_pathLabel->setStyleSheet(QStringLiteral("color: #1565c0;"));
+            m_pathLabel->setToolTip(QDir::toNativeSeparators(m_path));
+        }
+        setProperty("filled", !m_path.isEmpty());
+        style()->unpolish(this);
+        style()->polish(this);
+        emit pathChanged(m_path);
+    }
+
+    QString path() const { return m_path; }
+
+signals:
+    void pathChanged(const QString &path);
+
+protected:
+    void dragEnterEvent(QDragEnterEvent *event) override
+    {
+        if (event->mimeData()->hasUrls()) {
+            for (const QUrl &url : event->mimeData()->urls()) {
+                if (url.isLocalFile()) {
+                    event->acceptProposedAction();
+                    setProperty("dragActive", true);
+                    style()->unpolish(this);
+                    style()->polish(this);
+                    return;
+                }
+            }
+        }
+        event->ignore();
+    }
+
+    void dragLeaveEvent(QDragLeaveEvent *event) override
+    {
+        QFrame::dragLeaveEvent(event);
+        setProperty("dragActive", false);
+        style()->unpolish(this);
+        style()->polish(this);
+    }
+
+    void dropEvent(QDropEvent *event) override
+    {
+        setProperty("dragActive", false);
+        style()->unpolish(this);
+        style()->polish(this);
+
+        if (!event->mimeData()->hasUrls()) {
+            event->ignore();
+            return;
+        }
+        for (const QUrl &url : event->mimeData()->urls()) {
+            if (url.isLocalFile()) {
+                setPath(url.toLocalFile());
+                event->acceptProposedAction();
+                return;
+            }
+        }
+        event->ignore();
+    }
+
+private:
+    bool m_leftSide;
+    QString m_path;
+    QLabel *m_titleLabel = nullptr;
+    QLabel *m_pathLabel = nullptr;
+};
+
+HomePage::HomePage(QWidget *parent)
+    : QWidget(parent)
+{
+    setObjectName(QStringLiteral("homePage"));
+    setAcceptDrops(true);
+
+    auto *layout = new QHBoxLayout(this);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(0);
+    layout->addWidget(createSidebar());
+    layout->addWidget(createMainArea(), 1);
+}
+
+QWidget *HomePage::createSidebar()
+{
+    auto *sidebar = new QWidget(this);
+    sidebar->setObjectName(QStringLiteral("homeSidebar"));
+    sidebar->setAttribute(Qt::WA_StyledBackground, true);
+    sidebar->setFixedWidth(242);
+    sidebar->setStyleSheet(QStringLiteral(
+        "QWidget#homeSidebar { background: #f6f7f9; border-right: 1px solid #dfe3e8; }"
+        "QLabel { background: transparent; }"
+        "QTreeWidget { background: transparent; border: none; }"
+        "QTreeWidget::item { padding: 3px 2px; }"
+        "QTreeWidget::item:selected { background: #cfe3f7; color: #10233a; }"
+        "QTreeWidget::item:hover:!selected { background: #e9f1fa; }"));
+
+    auto *layout = new QVBoxLayout(sidebar);
+    layout->setContentsMargins(9, 10, 9, 8);
+    layout->setSpacing(6);
+
+    auto *titleRow = new QHBoxLayout();
+    titleRow->setSpacing(4);
+    auto *title = new QLabel(QStringLiteral("会话"), sidebar);
+    QFont titleFont = title->font();
+    titleFont.setPointSizeF(11.5);
+    titleFont.setBold(true);
+    title->setFont(titleFont);
+    titleRow->addWidget(title);
+    titleRow->addStretch(1);
+
+    auto *newButton = new QToolButton(sidebar);
+    newButton->setText(QStringLiteral("新建会话"));
+    newButton->setIcon(makeIcon(IconKind::Add));
+    newButton->setIconSize(QSize(16, 16));
+    newButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    newButton->setPopupMode(QToolButton::InstantPopup);
+    auto *newMenu = new QMenu(newButton);
+    newMenu->addAction(makeIcon(IconKind::CompareFolder), QStringLiteral("文件夹比较"),
+                       this, [this]() { emit newFolderRequested(); });
+    newMenu->addAction(makeIcon(IconKind::CompareText), QStringLiteral("文本比较"),
+                       this, [this]() { emit newTextRequested(); });
+    newButton->setMenu(newMenu);
+    newButton->setStyleSheet(QStringLiteral(
+        "QToolButton { background: #ffffff; border: 1px solid #c3ccd6; border-radius: 3px;"
+        " padding: 3px 6px; }"
+        "QToolButton:hover { border-color: #7fa9d5; background: #f3f9ff; }"));
+    titleRow->addWidget(newButton);
+    layout->addLayout(titleRow);
+
+    auto *subtitle = new QLabel(QStringLiteral("自动保存最近打开的会话"), sidebar);
+    QFont subtitleFont = subtitle->font();
+    subtitleFont.setPointSizeF(8.0);
+    subtitle->setFont(subtitleFont);
+    subtitle->setStyleSheet(QStringLiteral("color: #7d858e;"));
+    layout->addWidget(subtitle);
+
+    m_sessionTree = new QTreeWidget(sidebar);
+    m_sessionTree->setHeaderHidden(true);
+    m_sessionTree->setRootIsDecorated(false);
+    m_sessionTree->setIndentation(10);
+    m_sessionTree->setAnimated(true);
+    m_sessionTree->setUniformRowHeights(true);
+    m_sessionTree->setSelectionMode(QAbstractItemView::SingleSelection);
+    m_sessionTree->setContextMenuPolicy(Qt::CustomContextMenu);
+    m_sessionTree->setIconSize(QSize(16, 16));
+    QFont treeFont = m_sessionTree->font();
+    treeFont.setPointSizeF(8.8);
+    m_sessionTree->setFont(treeFont);
+    layout->addWidget(m_sessionTree, 1);
+
+    auto *footer = new QLabel(QStringLiteral("会话记录保存在本机配置中"), sidebar);
+    footer->setStyleSheet(QStringLiteral("color: #969ca4;"));
+    QFont footerFont = footer->font();
+    footerFont.setPointSizeF(7.5);
+    footer->setFont(footerFont);
+    layout->addWidget(footer);
+
+    connect(m_sessionTree, &QTreeWidget::itemClicked, this, [this](QTreeWidgetItem *item, int) {
+        if (!item)
+            return;
+        const QString id = item->data(0, Qt::UserRole).toString();
+        if (!id.isEmpty())
+            emit sessionChosen(id);
+    });
+    connect(m_sessionTree, &QTreeWidget::itemActivated, this, [this](QTreeWidgetItem *item, int) {
+        if (!item)
+            return;
+        const QString id = item->data(0, Qt::UserRole).toString();
+        if (!id.isEmpty())
+            emit sessionChosen(id);
+    });
+    connect(m_sessionTree, &QTreeWidget::customContextMenuRequested, this,
+            &HomePage::showSessionContextMenu);
+
+    return sidebar;
+}
+
+QWidget *HomePage::createMainArea()
+{
+    auto *mainArea = new QWidget(this);
+    mainArea->setObjectName(QStringLiteral("homeMain"));
+    mainArea->setAttribute(Qt::WA_StyledBackground, true);
+    mainArea->setStyleSheet(QStringLiteral(
+        "QWidget#homeMain { background: #ffffff; }"
+        "QLabel { background: transparent; }"));
+
+    auto *layout = new QVBoxLayout(mainArea);
+    layout->setContentsMargins(28, 24, 28, 20);
+    layout->setSpacing(14);
+
+    auto *banner = new QLabel(QStringLiteral("XmCompare"), mainArea);
+    QFont bannerFont = banner->font();
+    bannerFont.setPointSizeF(21.0);
+    bannerFont.setBold(true);
+    banner->setFont(bannerFont);
+    banner->setStyleSheet(QStringLiteral("color: #1565c0;"));
+    layout->addWidget(banner);
+
+    auto *subtitle = new QLabel(
+        QStringLiteral("选择一个历史会话，或将两侧文件夹 / 文件拖入下方开始比较"), mainArea);
+    subtitle->setStyleSheet(QStringLiteral("color: #5f6871;"));
+    layout->addWidget(subtitle);
+
+    layout->addSpacing(2);
+
+    auto *dropRow = new QHBoxLayout();
+    dropRow->setSpacing(12);
+    auto *leftZone = new PathDropZone(true, mainArea);
+    auto *rightZone = new PathDropZone(false, mainArea);
+    m_leftZone = leftZone;
+    m_rightZone = rightZone;
+    dropRow->addWidget(leftZone, 1);
+
+    auto *swapButton = new QToolButton(mainArea);
+    swapButton->setIcon(makeIcon(IconKind::Swap));
+    swapButton->setIconSize(QSize(26, 26));
+    swapButton->setAutoRaise(true);
+    swapButton->setToolTip(QStringLiteral("交换左右两侧"));
+    swapButton->setFixedSize(34, 34);
+    connect(swapButton, &QToolButton::clicked, this, [this]() {
+        const QString left = m_leftZone->path();
+        const QString right = m_rightZone->path();
+        m_leftZone->setPath(right);
+        m_rightZone->setPath(left);
+    });
+    dropRow->addWidget(swapButton, 0, Qt::AlignCenter);
+    dropRow->addWidget(rightZone, 1);
+    layout->addLayout(dropRow);
+
+    auto *actionRow = new QHBoxLayout();
+    actionRow->setSpacing(8);
+    m_hintLabel = new QLabel(QStringLiteral("两侧类型一致（两个文件夹或两个文件）时自动进入比较"),
+                             mainArea);
+    m_hintLabel->setStyleSheet(QStringLiteral("color: #7d858e;"));
+    QFont hintFont = m_hintLabel->font();
+    hintFont.setPointSizeF(8.0);
+    m_hintLabel->setFont(hintFont);
+    actionRow->addWidget(m_hintLabel, 1);
+
+    m_clearButton = new QPushButton(QStringLiteral("清除"), mainArea);
+    actionRow->addWidget(m_clearButton);
+
+    m_compareButton = new QPushButton(QStringLiteral("开始比较"), mainArea);
+    m_compareButton->setDefault(true);
+    m_compareButton->setStyleSheet(QStringLiteral(
+        "QPushButton { background: #2f7fd1; color: #ffffff; border: 1px solid #2a6fb7;"
+        " border-radius: 3px; padding: 4px 22px; }"
+        "QPushButton:hover { background: #3d8bd9; }"
+        "QPushButton:disabled { background: #d7dbe0; color: #8a9098; border-color: #c9ced4; }"));
+    actionRow->addWidget(m_compareButton);
+    layout->addLayout(actionRow);
+
+    connect(m_clearButton, &QPushButton::clicked, this, [this]() {
+        m_leftZone->setPath(QString());
+        m_rightZone->setPath(QString());
+    });
+    connect(m_compareButton, &QPushButton::clicked, this, [this]() { openFromDropZones(); });
+
+    auto autoOpen = [this](const QString &) {
+        updateCompareButton();
+        if (m_leftZone->path().isEmpty() || m_rightZone->path().isEmpty()) {
+            m_hintLabel->setText(
+                QStringLiteral("两侧类型一致（两个文件夹或两个文件）时自动进入比较"));
+            m_hintLabel->setStyleSheet(QStringLiteral("color: #7d858e;"));
+            return;
+        }
+
+        const QFileInfo leftInfo(m_leftZone->path());
+        const QFileInfo rightInfo(m_rightZone->path());
+        const bool bothDirs = leftInfo.isDir() && rightInfo.isDir();
+        const bool bothFiles = leftInfo.isFile() && rightInfo.isFile();
+        if (!bothDirs && !bothFiles) {
+            m_hintLabel->setText(QStringLiteral("两侧类型需一致：两个文件夹，或两个文件"));
+            m_hintLabel->setStyleSheet(QStringLiteral("color: #b00020;"));
+            return;
+        }
+        m_hintLabel->setText(QStringLiteral("两侧就绪，正在进入比较…"));
+        m_hintLabel->setStyleSheet(QStringLiteral("color: #2e7d32;"));
+        if (!m_autoOpening) {
+            m_autoOpening = true;
+            openFromDropZones();
+            m_autoOpening = false;
+        }
+    };
+    connect(leftZone, &PathDropZone::pathChanged, this, autoOpen);
+    connect(rightZone, &PathDropZone::pathChanged, this, autoOpen);
+
+    layout->addSpacing(4);
+
+    auto *quickTitle = new QLabel(QStringLiteral("新建比较"), mainArea);
+    QFont quickTitleFont = quickTitle->font();
+    quickTitleFont.setPointSizeF(10.0);
+    quickTitleFont.setBold(true);
+    quickTitle->setFont(quickTitleFont);
+    layout->addWidget(quickTitle);
+    layout->addWidget(createQuickTiles());
+
+    layout->addStretch(1);
+
+    auto *footer = new QLabel(
+        QStringLiteral("本期支持文件夹比较与文本比较 · C++ / Qt"), mainArea);
+    footer->setStyleSheet(QStringLiteral("color: #969ca4;"));
+    QFont footerFont = footer->font();
+    footerFont.setPointSizeF(8.0);
+    footer->setFont(footerFont);
+    layout->addWidget(footer);
+
+    updateCompareButton();
+    return mainArea;
+}
+
+QWidget *HomePage::createQuickTiles()
+{
+    auto *container = new QWidget(this);
+    auto *layout = new QHBoxLayout(container);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(12);
+
+    auto makeTile = [this, container](IconKind icon, const QString &title,
+                                      const QString &description) {
+        auto *button = new QToolButton(container);
+        button->setObjectName(QStringLiteral("quickTile"));
+        button->setText(title + QLatin1Char('\n') + description);
+        button->setIcon(makeIcon(icon));
+        button->setIconSize(QSize(38, 38));
+        button->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
+        button->setFixedSize(196, 92);
+        QFont font = button->font();
+        font.setPointSizeF(9.0);
+        button->setFont(font);
+        button->setStyleSheet(QStringLiteral(
+            "QToolButton#quickTile { background: #ffffff; border: 1px solid #d3d9e0;"
+            " border-radius: 5px; padding: 8px 14px; }"
+            "QToolButton#quickTile:hover { border-color: #7fa9d5; background: #f3f9ff; }"
+            "QToolButton#quickTile:pressed { background: #e3f0fc; }"));
+        return button;
+    };
+
+    auto *folderTile = makeTile(IconKind::CompareFolder, QStringLiteral("文件夹比较"),
+                                QStringLiteral("左右目录对照"));
+    auto *textTile = makeTile(IconKind::CompareText, QStringLiteral("文本比较"),
+                              QStringLiteral("双栏文本差异"));
+    connect(folderTile, &QToolButton::clicked, this, [this]() { emit newFolderRequested(); });
+    connect(textTile, &QToolButton::clicked, this, [this]() { emit newTextRequested(); });
+
+    layout->addWidget(folderTile);
+    layout->addWidget(textTile);
+    layout->addStretch(1);
+    return container;
+}
+
+void HomePage::setSessions(const QVector<SessionInfo> &sessions)
+{
+    m_sessions = sessions;
+    rebuildSessionTree();
+}
+
+void HomePage::clearDropZones()
+{
+    m_leftZone->setPath(QString());
+    m_rightZone->setPath(QString());
+}
+
+void HomePage::rebuildSessionTree()
+{
+    if (!m_sessionTree)
+        return;
+
+    m_sessionTree->clear();
+
+    if (m_sessions.isEmpty()) {
+        auto *empty = new QTreeWidgetItem(m_sessionTree);
+        empty->setText(0, QStringLiteral("暂无历史会话"));
+        empty->setFlags(Qt::NoItemFlags);
+        empty->setForeground(0, QColor(0x99, 0x9f, 0xa6));
+        return;
+    }
+
+    const QStringList order = {QStringLiteral("今天"), QStringLiteral("昨天"),
+                               QStringLiteral("本周"), QStringLiteral("本月"),
+                               QStringLiteral("更早")};
+    QHash<QString, QTreeWidgetItem *> groups;
+
+    for (const SessionInfo &session : m_sessions) {
+        const QString label = SessionStore::groupLabel(session.lastOpened);
+        QTreeWidgetItem *group = groups.value(label, nullptr);
+        if (!group) {
+            group = new QTreeWidgetItem(m_sessionTree);
+            group->setText(0, label);
+            group->setFlags(Qt::ItemIsEnabled);
+            QFont groupFont = group->font(0);
+            groupFont.setBold(true);
+            groupFont.setPointSizeF(8.3);
+            group->setFont(0, groupFont);
+            group->setForeground(0, QColor(0x6f, 0x77, 0x80));
+            groups.insert(label, group);
+        }
+
+        auto *item = new QTreeWidgetItem(group);
+        item->setText(0, SessionStore::displayTitle(session));
+        item->setIcon(0, makeIcon(session.type == SessionType::Folder ? IconKind::CompareFolder
+                                                                     : IconKind::CompareText));
+        item->setData(0, Qt::UserRole, session.id);
+        item->setData(0, Qt::UserRole + 1, static_cast<int>(session.type));
+
+        const bool leftExists = QFileInfo::exists(session.leftPath);
+        const bool rightExists = QFileInfo::exists(session.rightPath);
+        if (!leftExists || !rightExists)
+            item->setForeground(0, QColor(0x8a, 0x90, 0x98));
+
+        item->setToolTip(0, QStringLiteral("%1\n左侧：%2\n右侧：%3\n最后打开：%4")
+                                .arg(sessionTypeName(session.type),
+                                     QDir::toNativeSeparators(session.leftPath),
+                                     QDir::toNativeSeparators(session.rightPath),
+                                     session.lastOpened.toString(Qt::ISODate)));
+    }
+
+    for (const QString &label : order) {
+        if (QTreeWidgetItem *group = groups.value(label, nullptr))
+            group->setExpanded(true);
+    }
+}
+
+void HomePage::updateCompareButton()
+{
+    const bool ready = !m_leftZone->path().isEmpty() && !m_rightZone->path().isEmpty();
+    if (m_compareButton)
+        m_compareButton->setEnabled(ready);
+}
+
+void HomePage::openFromDropZones()
+{
+    const QString left = m_leftZone->path();
+    const QString right = m_rightZone->path();
+    if (left.isEmpty() || right.isEmpty()) {
+        m_hintLabel->setText(QStringLiteral("请先选择左右两侧的文件夹或文件"));
+        m_hintLabel->setStyleSheet(QStringLiteral("color: #b00020;"));
+        return;
+    }
+
+    const QFileInfo leftInfo(left);
+    const QFileInfo rightInfo(right);
+    if (!leftInfo.exists() || !rightInfo.exists()) {
+        m_hintLabel->setText(QStringLiteral("路径不存在，请重新选择"));
+        m_hintLabel->setStyleSheet(QStringLiteral("color: #b00020;"));
+        return;
+    }
+
+    if (leftInfo.isDir() && rightInfo.isDir()) {
+        emit openFolderCompare(left, right);
+        return;
+    }
+    if (leftInfo.isFile() && rightInfo.isFile()) {
+        emit openTextCompare(left, right);
+        return;
+    }
+
+    m_hintLabel->setText(QStringLiteral("两侧类型需一致：两个文件夹，或两个文件"));
+    m_hintLabel->setStyleSheet(QStringLiteral("color: #b00020;"));
+}
+
+void HomePage::showSessionContextMenu(const QPoint &position)
+{
+    QTreeWidgetItem *item = m_sessionTree->itemAt(position);
+    if (!item)
+        return;
+    const QString id = item->data(0, Qt::UserRole).toString();
+    if (id.isEmpty())
+        return;
+
+    m_sessionTree->setCurrentItem(item);
+    QMenu menu(this);
+    menu.addAction(QStringLiteral("打开"), this, [this, id]() { emit sessionChosen(id); });
+    menu.addSeparator();
+    menu.addAction(QStringLiteral("删除会话记录"), this, [this, id]() {
+        const QMessageBox::StandardButton answer = QMessageBox::question(
+            this, QStringLiteral("删除会话"),
+            QStringLiteral("删除这条会话记录？\n不会删除磁盘上的文件。"),
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+        if (answer == QMessageBox::Yes)
+            emit deleteSessionRequested(id);
+    });
+    menu.exec(m_sessionTree->viewport()->mapToGlobal(position));
+}
+
+#include "homepage.moc"

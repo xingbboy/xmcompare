@@ -1,0 +1,341 @@
+#include "common.h"
+
+#include <QApplication>
+#include <QFileInfo>
+#include <QLocale>
+#include <QStyleFactory>
+
+QString sessionTypeName(SessionType type)
+{
+    return type == SessionType::Folder ? QStringLiteral("文件夹比较")
+                                       : QStringLiteral("文本比较");
+}
+
+QString entryStatusName(EntryStatus status)
+{
+    switch (status) {
+    case EntryStatus::Same:
+        return QStringLiteral("相同");
+    case EntryStatus::Different:
+        return QStringLiteral("差异");
+    case EntryStatus::LeftOnly:
+        return QStringLiteral("仅左侧");
+    case EntryStatus::RightOnly:
+        return QStringLiteral("仅右侧");
+    }
+    return QString();
+}
+
+QColor entryStatusColor(EntryStatus status)
+{
+    switch (status) {
+    case EntryStatus::Same:
+        return QColor(0x2e, 0x7d, 0x32);
+    case EntryStatus::Different:
+        return QColor(0xc6, 0x28, 0x28);
+    case EntryStatus::LeftOnly:
+        return QColor(0x6a, 0x1b, 0x9a);
+    case EntryStatus::RightOnly:
+        return QColor(0x00, 0x69, 0x5c);
+    }
+    return QColor();
+}
+
+QColor entryStatusTextColor(EntryStatus status)
+{
+    switch (status) {
+    case EntryStatus::Same:
+        return QColor(0x21, 0x21, 0x21);
+    case EntryStatus::Different:
+        return QColor(0xb0, 0x00, 0x20);
+    case EntryStatus::LeftOnly:
+        return QColor(0x6a, 0x1b, 0x9a);
+    case EntryStatus::RightOnly:
+        return QColor(0x00, 0x69, 0x5c);
+    }
+    return QColor();
+}
+
+QString formatBytesShort(qint64 bytes)
+{
+    if (bytes < 0)
+        return QStringLiteral("-");
+    if (bytes < 1024)
+        return QStringLiteral("%1 字节").arg(bytes);
+
+    const double kb = bytes / 1024.0;
+    if (kb < 1024.0)
+        return QStringLiteral("%1 KB").arg(kb, 0, 'f', kb < 10.0 ? 2 : (kb < 100.0 ? 1 : 0));
+
+    const double mb = kb / 1024.0;
+    if (mb < 1024.0)
+        return QStringLiteral("%1 MB").arg(mb, 0, 'f', mb < 10.0 ? 2 : (mb < 100.0 ? 1 : 0));
+
+    const double gb = mb / 1024.0;
+    return QStringLiteral("%1 GB").arg(gb, 0, 'f', gb < 10.0 ? 2 : 1);
+}
+
+QString formatBytesExact(qint64 bytes)
+{
+    if (bytes < 0)
+        return QString();
+    return QLocale(QLocale::Chinese, QLocale::China).toString(bytes);
+}
+
+QString formatDateTime(const QDateTime &dateTime)
+{
+    if (!dateTime.isValid())
+        return QString();
+    return QLocale(QLocale::Chinese, QLocale::China)
+        .toString(dateTime, QStringLiteral("yyyy/M/d HH:mm:ss"));
+}
+
+QString fileTypeName(const QString &fileName)
+{
+    const QString suffix = QFileInfo(fileName).suffix().toLower();
+    if (suffix == QLatin1String("lua"))
+        return QStringLiteral("Lua");
+    if (suffix == QLatin1String("cpp") || suffix == QLatin1String("cc")
+        || suffix == QLatin1String("cxx") || suffix == QLatin1String("c"))
+        return QStringLiteral("C++");
+    if (suffix == QLatin1String("h") || suffix == QLatin1String("hpp")
+        || suffix == QLatin1String("hxx"))
+        return QStringLiteral("C++ 头文件");
+    if (suffix == QLatin1String("py"))
+        return QStringLiteral("Python");
+    if (suffix == QLatin1String("js"))
+        return QStringLiteral("JavaScript");
+    if (suffix == QLatin1String("ts"))
+        return QStringLiteral("TypeScript");
+    if (suffix == QLatin1String("json"))
+        return QStringLiteral("JSON");
+    if (suffix == QLatin1String("xml"))
+        return QStringLiteral("XML");
+    if (suffix == QLatin1String("html") || suffix == QLatin1String("htm"))
+        return QStringLiteral("HTML");
+    if (suffix == QLatin1String("css"))
+        return QStringLiteral("CSS");
+    if (suffix == QLatin1String("md"))
+        return QStringLiteral("Markdown");
+    if (suffix == QLatin1String("ini") || suffix == QLatin1String("cfg")
+        || suffix == QLatin1String("conf"))
+        return QStringLiteral("配置文件");
+    if (suffix == QLatin1String("txt") || suffix.isEmpty())
+        return QStringLiteral("文本");
+    return suffix.toUpper();
+}
+
+QString displayEncodingName(const QString &encoderName)
+{
+    if (encoderName.isEmpty())
+        return QStringLiteral("—");
+    if (encoderName.compare(QLatin1String("UTF-16LE"), Qt::CaseInsensitive) == 0)
+        return QStringLiteral("UTF-16 LE");
+    if (encoderName.compare(QLatin1String("UTF-16BE"), Qt::CaseInsensitive) == 0)
+        return QStringLiteral("UTF-16 BE");
+    return encoderName;
+}
+
+void applyAppStyle(QApplication &app)
+{
+    app.setStyle(QStyleFactory::create(QStringLiteral("Fusion")));
+
+    app.setStyleSheet(QStringLiteral(R"(
+QWidget {
+    font-family: "Segoe UI", "Microsoft YaHei UI", "Noto Sans CJK SC", sans-serif;
+    font-size: 9pt;
+    color: #1f2328;
+}
+QMainWindow, QDialog {
+    background: #f2f3f5;
+}
+QMenuBar {
+    background: #f5f6f8;
+    border-bottom: 1px solid #d7dbe0;
+    padding: 1px 2px;
+}
+QMenuBar::item {
+    background: transparent;
+    padding: 4px 9px;
+}
+QMenuBar::item:selected {
+    background: #cfe3f7;
+    border: 1px solid #a9c7e6;
+    padding: 3px 8px;
+}
+QMenu {
+    background: #ffffff;
+    border: 1px solid #b9c0c8;
+    padding: 2px;
+}
+QMenu::item {
+    padding: 4px 24px 4px 24px;
+}
+QMenu::item:selected {
+    background: #cfe3f7;
+}
+QMenu::separator {
+    height: 1px;
+    background: #e0e3e7;
+    margin: 3px 5px;
+}
+QToolBar {
+    background: #f5f6f8;
+    border: none;
+    border-bottom: 1px solid #d7dbe0;
+    spacing: 1px;
+    padding: 2px 3px;
+}
+QToolBar::separator {
+    background: #d3d7dc;
+    width: 1px;
+    margin: 4px 4px;
+}
+QToolButton {
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 2px;
+    padding: 2px 3px;
+    color: #1f2328;
+}
+QToolButton:hover {
+    background: #e7f0fb;
+    border-color: #a9c7e6;
+}
+QToolButton:pressed, QToolButton:checked {
+    background: #cfe3f7;
+    border-color: #7fa9d5;
+}
+QToolButton:disabled {
+    color: #9aa0a6;
+}
+QTreeView, QListView {
+    background: #ffffff;
+    alternate-background-color: #fafbfc;
+    border: none;
+    outline: 0;
+    selection-background-color: #bcd9f5;
+    selection-color: #10233a;
+}
+QTreeView::item {
+    padding: 0px;
+    border: 0px;
+}
+QTreeView::item:selected {
+    background: #bcd9f5;
+    color: #10233a;
+}
+QHeaderView {
+    background: #f0f1f3;
+}
+QHeaderView::section {
+    background: #f0f1f3;
+    color: #33383f;
+    border: none;
+    border-right: 1px solid #e1e4e8;
+    border-bottom: 1px solid #d9dde2;
+    padding: 2px 5px;
+    font-weight: normal;
+}
+QSplitter::handle {
+    background: #cfd4da;
+}
+QTabWidget::pane {
+    border: none;
+    background: #ffffff;
+}
+QTabBar::tab {
+    background: #e6e9ed;
+    color: #2b3138;
+    border: 1px solid #cfd4da;
+    border-bottom: none;
+    padding: 3px 10px;
+    margin-right: 2px;
+    min-height: 16px;
+}
+QTabBar::tab:selected {
+    background: #ffffff;
+}
+QTabBar::tab:hover:!selected {
+    background: #f0f4f8;
+}
+QLineEdit, QComboBox {
+    background: #ffffff;
+    border: 1px solid #b9c0c8;
+    border-radius: 2px;
+    padding: 1px 4px;
+    min-height: 18px;
+    selection-background-color: #bcd9f5;
+    selection-color: #10233a;
+}
+QLineEdit:focus, QComboBox:focus {
+    border-color: #6fa5d8;
+}
+QPushButton {
+    background: #f6f7f9;
+    border: 1px solid #b9c0c8;
+    border-radius: 2px;
+    padding: 3px 12px;
+    min-height: 18px;
+}
+QPushButton:hover {
+    background: #eaf3fc;
+    border-color: #8bb4dd;
+}
+QPushButton:pressed {
+    background: #cfe3f7;
+}
+QScrollBar:vertical {
+    background: #f3f4f6;
+    width: 14px;
+    margin: 0px;
+    border-left: 1px solid #e2e5e9;
+}
+QScrollBar::handle:vertical {
+    background: #c3c8cf;
+    min-height: 22px;
+    border-radius: 3px;
+    margin: 2px 3px;
+}
+QScrollBar::handle:vertical:hover {
+    background: #a9b0b9;
+}
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
+    height: 0px;
+}
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {
+    background: none;
+}
+QScrollBar:horizontal {
+    background: #f3f4f6;
+    height: 14px;
+    margin: 0px;
+    border-top: 1px solid #e2e5e9;
+}
+QScrollBar::handle:horizontal {
+    background: #c3c8cf;
+    min-width: 22px;
+    border-radius: 3px;
+    margin: 3px 2px;
+}
+QScrollBar::handle:horizontal:hover {
+    background: #a9b0b9;
+}
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {
+    width: 0px;
+}
+QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {
+    background: none;
+}
+QStatusBar {
+    background: #f5f6f8;
+    border-top: 1px solid #d7dbe0;
+}
+QToolTip {
+    background: #ffffe1;
+    color: #1f2328;
+    border: 1px solid #a8adb5;
+    padding: 2px 4px;
+}
+)"));
+}

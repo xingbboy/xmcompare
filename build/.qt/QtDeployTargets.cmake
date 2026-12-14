@@ -1,0 +1,2 @@
+set(__QT_DEPLOY_TARGET_xmcompare_FILE /workspace/xmcompare-s5g7d9vp/build/xmcompare)
+set(__QT_DEPLOY_TARGET_xmcompare_TYPE EXECUTABLE)

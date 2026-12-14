@@ -1,0 +1,49 @@
+#pragma once
+
+#include "sessionstore.h"
+
+#include <QVector>
+#include <QWidget>
+
+class QLabel;
+class QPushButton;
+class QTreeWidget;
+class QTreeWidgetItem;
+class PathDropZone;
+
+class HomePage : public QWidget {
+    Q_OBJECT
+
+public:
+    explicit HomePage(QWidget *parent = nullptr);
+
+    void setSessions(const QVector<SessionInfo> &sessions);
+    void clearDropZones();
+
+signals:
+    void openFolderCompare(const QString &left, const QString &right);
+    void openTextCompare(const QString &left, const QString &right);
+    void newFolderRequested();
+    void newTextRequested();
+    void sessionChosen(const QString &id);
+    void deleteSessionRequested(const QString &id);
+
+private:
+    QWidget *createSidebar();
+    QWidget *createMainArea();
+    QWidget *createDropZone(bool leftSide);
+    QWidget *createQuickTiles();
+    void rebuildSessionTree();
+    void updateCompareButton();
+    void openFromDropZones();
+    void showSessionContextMenu(const QPoint &position);
+
+    QVector<SessionInfo> m_sessions;
+    QTreeWidget *m_sessionTree = nullptr;
+    PathDropZone *m_leftZone = nullptr;
+    PathDropZone *m_rightZone = nullptr;
+    QPushButton *m_compareButton = nullptr;
+    QPushButton *m_clearButton = nullptr;
+    QLabel *m_hintLabel = nullptr;
+    bool m_autoOpening = false;
+};
