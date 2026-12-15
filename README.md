@@ -66,9 +66,13 @@ src/
   homepage.*               主页（会话列表、搜索/排序、拖拽区、快捷图标）
   sessionstore.*           会话持久化
   foldercompareengine.*    目录扫描（增量/缓存/错误收集）与比较
-  foldercomparepage.*      文件夹比较界面
+  foldercomparepage.*      文件夹比较界面：界面骨架、模型与选择、比较流程、
+                           选中项操作、对话框（内部角色定义见 foldercomparepage_p.h）
+  foldercompareresults.*   文件夹比较结果汇总、差异说明与 CSV 导出
   textcompareengine.*      文件解码、行差异、写回编码
-  textcomparepage.*        文本比较界面
+  textcomparepage.*        文本比较界面：界面骨架、差异视图、右键操作、
+                           文件读写、查找书签、会话状态、对话框
+  pageui.*                 两个比较页共用的工具栏骨架与标题口径
   codeeditor.*             带行号 / 书签 / 折叠占位的编辑控件
   syntaxhighlighter.*      轻量语法着色
   pathbar.*                路径栏

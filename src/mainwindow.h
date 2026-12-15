@@ -100,8 +100,6 @@ private:
     QAction *m_statusBarAction = nullptr;
     QAction *m_sessionPanelAction = nullptr;
     QAction *m_syntaxAction = nullptr;
-    QAction *m_sortByTimeAction = nullptr;
-    QAction *m_sortByNameAction = nullptr;
     QActionGroup *m_iconGroup = nullptr;
     QActionGroup *m_fontGroup = nullptr;
 

@@ -35,6 +35,8 @@ set(XMCOMPARE_SOURCES
     src/sessionstore.cpp
     src/sessionstore.h
     src/comparepage.h
+    src/pageui.cpp
+    src/pageui.h
     src/pathbar.cpp
     src/pathbar.h
     src/codeeditor.cpp
@@ -45,10 +47,22 @@ set(XMCOMPARE_SOURCES
     src/foldercompareengine.h
     src/foldercomparepage.cpp
     src/foldercomparepage.h
+    src/foldercomparepage_p.h
+    src/foldercomparepagemodel.cpp
+    src/foldercomparepagescan.cpp
+    src/foldercomparepageactions.cpp
+    src/foldercomparepagedialogs.cpp
+    src/foldercompareresults.cpp
     src/textcompareengine.cpp
     src/textcompareengine.h
     src/textcomparepage.cpp
     src/textcomparepage.h
+    src/textcomparepagediff.cpp
+    src/textcomparepageactions.cpp
+    src/textcomparepagedialogs.cpp
+    src/textcomparepagefile.cpp
+    src/textcomparepagefind.cpp
+    src/textcomparepagesession.cpp
     src/homepage.cpp
     src/homepage.h
     src/mainwindow.cpp

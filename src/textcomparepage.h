@@ -118,7 +118,6 @@ private:
     void buildAllView();
     void buildFilteredView();
     void buildFoldedView();
-    void buildRowViews();
     void applyAllHighlights();
     void updateInfoLabels();
     void updateStatusBar();

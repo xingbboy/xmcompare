@@ -84,13 +84,6 @@ private:
         Older
     };
 
-    enum ItemRole {
-        NodeRole = Qt::UserRole + 1,
-        StatusColorRole,
-        ExistsRole,
-        IsDirRole
-    };
-
     // 右键菜单需要的选择快照：一次性算好选择范围与两侧存在情况，
     // 菜单项启用状态完全由它推导，避免逐项重复扫描模型。
     struct SelectionSnapshot {
@@ -330,7 +323,6 @@ private:
     QTimer *m_scanTimer = nullptr;
     bool m_scanRunning = false;
     bool m_lastCancelled = false;
-    bool m_pendingInitialLoad = true;
 
     StatusFilter m_statusFilter = StatusFilter::All;
     bool m_filterEnabled = false;
@@ -357,5 +349,4 @@ private:
     QStringList m_pendingSelectionLeft;
     QStringList m_pendingSelectionRight;
     bool m_pendingSelectionValid = false;
-    double m_treeFontSize = 8.8;
 };
