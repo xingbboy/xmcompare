@@ -826,6 +826,41 @@ void FolderComparePage::createToolbar()
     connect(m_issuesAction, &QAction::triggered, this, &FolderComparePage::showIssuesDialog);
     m_toolBar->addAction(m_issuesAction);
 
+    // 右键菜单里的快捷键做成常驻动作：菜单关闭后 F7 / F6 / Ctrl+R / Ins / Shift+F5 仍然有效。
+    auto makeContextShortcut = [this](const QString &text, const QString &sequence,
+                                      const QString &tip) {
+        auto *action = new QAction(text, this);
+        action->setShortcut(QKeySequence(sequence));
+        action->setShortcutContext(Qt::WidgetWithChildrenShortcut);
+        action->setToolTip(tip);
+        addAction(action);
+        return action;
+    };
+    m_comparePairAction = makeContextShortcut(
+        QStringLiteral("比较..."), QStringLiteral("F7"),
+        QStringLiteral("在文本比较中打开所选的一对文件"));
+    connect(m_comparePairAction, &QAction::triggered, this,
+            &FolderComparePage::openTextCompareForSelection);
+    m_alignPairAction = makeContextShortcut(
+        QStringLiteral("对齐方式(L)..."), QStringLiteral("F6"),
+        QStringLiteral("按当前条目对齐另一侧"));
+    connect(m_alignPairAction, &QAction::triggered, this, &FolderComparePage::alignOtherSide);
+    m_copyToOtherSideAction = makeContextShortcut(
+        QStringLiteral("复制到另一侧(Y)..."), QStringLiteral("Ctrl+R"),
+        QStringLiteral("把所选条目复制到另一侧"));
+    connect(m_copyToOtherSideAction, &QAction::triggered, this,
+            &FolderComparePage::copySelectionToOtherSide);
+    m_newFolderShortcutAction = makeContextShortcut(
+        QStringLiteral("新建文件夹(N)..."), QStringLiteral("Ins"),
+        QStringLiteral("在活动侧新建文件夹"));
+    connect(m_newFolderShortcutAction, &QAction::triggered, this,
+            &FolderComparePage::createFolderOnActiveSide);
+    m_refreshSelectionAction = makeContextShortcut(
+        QStringLiteral("刷新选择内容(S)"), QStringLiteral("Shift+F5"),
+        QStringLiteral("重新比较所选内容"));
+    connect(m_refreshSelectionAction, &QAction::triggered, this,
+            &FolderComparePage::refreshCompare);
+
     auto enableInstantPopup = [this](QAction *action) {
         if (auto *button = qobject_cast<QToolButton *>(m_toolBar->widgetForAction(action)))
             button->setPopupMode(QToolButton::InstantPopup);
@@ -1045,6 +1080,7 @@ void FolderComparePage::setPaths(const QString &left, const QString &right)
 
     m_expandedPaths.clear();
     m_initialExpansionDone = false;
+    m_pendingViewState = QJsonObject();
     runCompare(true);
 }
 
@@ -1091,6 +1127,25 @@ void FolderComparePage::runCompare(bool initialLoad)
 {
     m_pendingInitialLoad = initialLoad;
     m_lastCancelled = false;
+
+    // 引擎会重建整棵树、释放旧节点；模型条目里存着节点指针，
+    // 必须先清空，避免扫描过程中右键/选中访问已释放的节点。
+    // 连续两次重扫时保留第一次暂存的选中项与滚动位置。
+    if (!m_pendingSelectionValid) {
+        m_pendingSelectionLeft = selectedPaths(m_leftTree);
+        m_pendingSelectionRight = selectedPaths(m_rightTree);
+        m_pendingSelectionValid = true;
+        m_pendingLeftScroll = m_leftTree ? m_leftTree->verticalScrollBar()->value() : -1;
+        m_pendingRightScroll = m_rightTree ? m_rightTree->verticalScrollBar()->value() : -1;
+    }
+    if (m_leftModel)
+        m_leftModel->clear();
+    if (m_rightModel)
+        m_rightModel->clear();
+    m_leftIndexByPath.clear();
+    m_rightIndexByPath.clear();
+    m_nodeByPath.clear();
+
     m_engine.setOptions(m_options);
 
     QString error;
@@ -1208,6 +1263,12 @@ void FolderComparePage::completeScan(bool cancelled)
     updateIssueActions();
     emit pathsChanged(m_leftPath, m_rightPath);
 
+    if (!m_pendingViewState.isEmpty()) {
+        const QJsonObject pending = m_pendingViewState;
+        m_pendingViewState = QJsonObject();
+        applyViewStateNow(pending);
+    }
+
     if (m_pendingResultDialog) {
         m_pendingResultDialog = false;
         QTimer::singleShot(0, this, &FolderComparePage::showContentCompareResults);
@@ -1239,8 +1300,16 @@ void FolderComparePage::rebuildModels()
         return;
 
     // 过滤条件变化或刷新后，尽量保留原有选中项与滚动位置。
-    const QStringList previousLeftSelection = selectedPaths(m_leftTree);
-    const QStringList previousRightSelection = selectedPaths(m_rightTree);
+    // 重新扫描时模型已在 runCompare 里清空，选中项从暂存恢复。
+    const QStringList previousLeftSelection = m_pendingSelectionValid
+        ? m_pendingSelectionLeft
+        : selectedPaths(m_leftTree);
+    const QStringList previousRightSelection = m_pendingSelectionValid
+        ? m_pendingSelectionRight
+        : selectedPaths(m_rightTree);
+    m_pendingSelectionValid = false;
+    m_pendingSelectionLeft.clear();
+    m_pendingSelectionRight.clear();
     const int previousLeftScroll = m_leftTree ? m_leftTree->verticalScrollBar()->value() : 0;
     const int previousRightScroll = m_rightTree ? m_rightTree->verticalScrollBar()->value() : 0;
     const int restoreLeftScroll = m_pendingLeftScroll >= 0 ? m_pendingLeftScroll
@@ -1671,6 +1740,7 @@ void FolderComparePage::navigateSide(bool leftSide, const QString &path)
 
     m_expandedPaths.clear();
     m_initialExpansionDone = false;
+    m_pendingViewState = QJsonObject();
     runCompare(false);
 }
 
@@ -2101,6 +2171,7 @@ void FolderComparePage::swapSides()
     m_rightPathBar->setPath(m_rightPath);
     m_expandedPaths.clear();
     m_initialExpansionDone = false;
+    m_pendingViewState = QJsonObject();
     runCompare(true);
 }
 
@@ -2178,6 +2249,7 @@ void FolderComparePage::applySessionOptions(const QJsonObject &options)
     if (options.isEmpty())
         return;
 
+    const QJsonObject before = sessionOptions();
     m_options.compareTimestamps =
         options.value(QStringLiteral("compareTimestamps")).toBool(m_options.compareTimestamps);
     m_options.timestampToleranceSeconds =
@@ -2279,6 +2351,29 @@ void FolderComparePage::applySessionOptions(const QJsonObject &options)
     updateFilterState();
     updateContentActions();
     updateSyncActions();
+
+    // 恢复会话时页面已按默认值比较过一次，这里避免选项没变也重扫一遍。
+    const QJsonObject after = sessionOptions();
+    if (after == before)
+        return;
+
+    // 只影响呈现的字段（过滤/排序/同步/忽略项）不必重新扫描目录。
+    QJsonObject beforeScan = before;
+    QJsonObject afterScan = after;
+    const QStringList visualKeys = {
+        QStringLiteral("statusFilter"),  QStringLiteral("sortColumn"),
+        QStringLiteral("sortOrder"),     QStringLiteral("filterEnabled"),
+        QStringLiteral("filterPattern"), QStringLiteral("syncScroll"),
+        QStringLiteral("syncSelection"), QStringLiteral("ignoredPaths")};
+    for (const QString &key : visualKeys) {
+        beforeScan.remove(key);
+        afterScan.remove(key);
+    }
+    if (beforeScan == afterScan) {
+        if (!m_scanRunning)
+            rebuildModels();
+        return;
+    }
     runCompare(true);
 }
 
@@ -2331,6 +2426,19 @@ void FolderComparePage::applyViewState(const QJsonObject &state)
 {
     if (state.isEmpty() || !m_leftTree || !m_rightTree)
         return;
+    // 扫描可能还没结束（大目录），此时模型为空，直接应用会把滚动位置夹到 0、
+    // 也找不到当前条目；先记住状态，等 completeScan 建好模型后再应用。
+    if (m_scanRunning) {
+        m_pendingViewState = state;
+        return;
+    }
+    applyViewStateNow(state);
+}
+
+void FolderComparePage::applyViewStateNow(const QJsonObject &state)
+{
+    if (state.isEmpty() || !m_leftTree || !m_rightTree)
+        return;
 
     m_expandedPaths.clear();
     const QJsonArray expanded = state.value(QStringLiteral("expanded")).toArray();
@@ -2347,30 +2455,29 @@ void FolderComparePage::applyViewState(const QJsonObject &state)
     m_syncingExpansion = false;
     applyExpansion();
 
+    const QString current = state.value(QStringLiteral("current")).toString();
+    if (!current.isEmpty()) {
+        const QModelIndex leftIndex = indexByPath(current, true);
+        if (leftIndex.isValid()) {
+            m_syncingSelection = true;
+            m_leftTree->setCurrentIndex(leftIndex);
+            m_leftTree->scrollTo(leftIndex, QAbstractItemView::EnsureVisible);
+            const QModelIndex rightIndex = indexByPath(current, false);
+            if (rightIndex.isValid()) {
+                m_rightTree->setCurrentIndex(rightIndex);
+                m_rightTree->scrollTo(rightIndex, QAbstractItemView::EnsureVisible);
+            }
+            m_syncingSelection = false;
+        }
+    }
+
+    // 滚动位置最后写入：scrollTo 当前条目会改变滚动条，放在前面会被它覆盖。
     m_syncingScroll = true;
     m_leftTree->verticalScrollBar()->setValue(
         state.value(QStringLiteral("leftScroll")).toInt(0));
     m_rightTree->verticalScrollBar()->setValue(
         state.value(QStringLiteral("rightScroll")).toInt(0));
     m_syncingScroll = false;
-
-    const QString current = state.value(QStringLiteral("current")).toString();
-    if (current.isEmpty())
-        return;
-
-    const QModelIndex leftIndex = indexByPath(current, true);
-    if (!leftIndex.isValid())
-        return;
-
-    m_syncingSelection = true;
-    m_leftTree->setCurrentIndex(leftIndex);
-    m_leftTree->scrollTo(leftIndex, QAbstractItemView::EnsureVisible);
-    const QModelIndex rightIndex = indexByPath(current, false);
-    if (rightIndex.isValid()) {
-        m_rightTree->setCurrentIndex(rightIndex);
-        m_rightTree->scrollTo(rightIndex, QAbstractItemView::EnsureVisible);
-    }
-    m_syncingSelection = false;
 }
 
 void FolderComparePage::showRulesDialog()
@@ -3222,16 +3329,11 @@ void FolderComparePage::showContextMenu(QTreeView *tree, bool leftSide, const QP
 #endif
 
     if (single) {
-        QAction *compareAction = menu.addAction(QStringLiteral("比较..."));
-        compareAction->setShortcut(QKeySequence(QStringLiteral("F7")));
-        compareAction->setEnabled(snapshot.hasFile);
-        connect(compareAction, &QAction::triggered, this,
-                &FolderComparePage::openTextCompareForSelection);
+        m_comparePairAction->setEnabled(snapshot.hasFile);
+        menu.addAction(m_comparePairAction);
 
-        QAction *alignAction = menu.addAction(QStringLiteral("对齐方式(L)..."));
-        alignAction->setShortcut(QKeySequence(QStringLiteral("F6")));
-        alignAction->setEnabled(otherEntryExists);
-        connect(alignAction, &QAction::triggered, this, &FolderComparePage::alignOtherSide);
+        m_alignPairAction->setEnabled(otherEntryExists);
+        menu.addAction(m_alignPairAction);
     }
 
     menu.addSeparator();
@@ -3243,14 +3345,9 @@ void FolderComparePage::showContextMenu(QTreeView *tree, bool leftSide, const QP
     connect(contentAction, &QAction::triggered, this,
             &FolderComparePage::compareContentsForSelection);
 
-    QAction *copyAction = menu.addAction(makeIcon(IconKind::CopySide),
-                                         QStringLiteral("复制到%1(Y)...").arg(targetWord));
-    copyAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+R")));
-    copyAction->setEnabled(snapshot.existingOnActive > 0 && targetRootReady);
-    connect(copyAction, &QAction::triggered, this,
-            [this, leftActive, selectedPathsForAction]() {
-                transferPathsToSide(selectedPathsForAction, !leftActive, false);
-            });
+    m_copyToOtherSideAction->setText(QStringLiteral("复制到%1(Y)...").arg(targetWord));
+    m_copyToOtherSideAction->setEnabled(snapshot.existingOnActive > 0 && targetRootReady);
+    menu.addAction(m_copyToOtherSideAction);
 
     QAction *moveAction = menu.addAction(makeIcon(IconKind::MoveSide),
                                          QStringLiteral("移到%1(M)...").arg(targetWord));
@@ -3297,13 +3394,9 @@ void FolderComparePage::showContextMenu(QTreeView *tree, bool leftSide, const QP
     excludeAction->setEnabled(!selectedPathsForAction.isEmpty());
     connect(excludeAction, &QAction::triggered, this, &FolderComparePage::excludeSelection);
 
-    QAction *newFolderAction = menu.addAction(makeIcon(IconKind::NewFolder),
-                                              QStringLiteral("新建文件夹(N)..."));
-    newFolderAction->setShortcut(QKeySequence(QStringLiteral("Ins")));
     // 与截图一致：多选时新建文件夹禁用（一次只能建一个）。
-    newFolderAction->setEnabled(single && activeRootReady);
-    connect(newFolderAction, &QAction::triggered, this,
-            &FolderComparePage::createFolderOnActiveSide);
+    m_newFolderShortcutAction->setEnabled(single && activeRootReady);
+    menu.addAction(m_newFolderShortcutAction);
 
     QAction *copyNamesAction = menu.addAction(QStringLiteral("复制文件名(I)"));
     copyNamesAction->setEnabled(!selectedPathsForAction.isEmpty());
@@ -3319,9 +3412,7 @@ void FolderComparePage::showContextMenu(QTreeView *tree, bool leftSide, const QP
 
     menu.addSeparator();
 
-    QAction *refreshAction = menu.addAction(QStringLiteral("刷新选择内容(S)"));
-    refreshAction->setShortcut(QKeySequence(QStringLiteral("Shift+F5")));
-    connect(refreshAction, &QAction::triggered, this, &FolderComparePage::refreshCompare);
+    menu.addAction(m_refreshSelectionAction);
 
     menu.addSeparator();
 
@@ -4656,5 +4747,6 @@ void FolderComparePage::setBothPaths(const QString &left, const QString &right)
 
     m_expandedPaths.clear();
     m_initialExpansionDone = false;
+    m_pendingViewState = QJsonObject();
     runCompare(true);
 }

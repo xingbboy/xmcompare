@@ -546,6 +546,13 @@ bool TextCompareEngine::loadFile(const QString &path, const QString &encodingOve
     if (data->size > 100 * 1024 * 1024)
         data->readOnlyReason = QStringLiteral("文件超过 100 MB");
 
+    // 无 BOM 且含 NUL 的按二进制处理（UTF-16 有 BOM 时不算）；
+    // 二进制文件仍显示文本差异，但禁止进入编辑模式，避免保存时把字节写坏。
+    const QByteArray head = data->raw.left(8192);
+    const bool hasBom = data->raw.startsWith("\xEF\xBB\xBF") || data->raw.startsWith("\xFF\xFE")
+        || data->raw.startsWith("\xFE\xFF");
+    data->binary = !hasBom && head.contains('\0');
+
     QString encoding;
     data->text = decodeBytes(data->raw, encodingOverride, &encoding);
     data->encoding = encoding;

@@ -1712,6 +1712,8 @@ QWidget *TextComparePage::createPane(bool leftSide)
         }
         updateInfoLabels();
         updateStatusBar();
+        // 让「保存」动作（以及 Ctrl+S）随未保存状态立即可用/禁用。
+        updateViewActions();
         m_editTimer->start();
     });
 
@@ -1909,6 +1911,11 @@ void TextComparePage::updateReadOnlyState()
     QString reason = m_leftFile.readOnlyReason;
     if (reason.isEmpty())
         reason = m_rightFile.readOnlyReason;
+    // 二进制文件可以比较内容，但不能按文本编辑保存（否则会把字节写坏）。
+    if (m_leftFile.ok && m_leftFile.binary)
+        reason = QStringLiteral("二进制文件");
+    else if (m_rightFile.ok && m_rightFile.binary)
+        reason = QStringLiteral("二进制文件");
 
     if (reason.isEmpty() && m_leftFile.ok && countLines(m_leftText) > 2000000)
         reason = QStringLiteral("行数超过 200 万行");
@@ -2866,6 +2873,8 @@ void TextComparePage::applySessionOptions(const QJsonObject &options)
     if (options.isEmpty())
         return;
 
+    const QJsonObject before = sessionOptions();
+
     m_options.ignoreCase = options.value(QStringLiteral("ignoreCase")).toBool(m_options.ignoreCase);
     m_options.ignoreWhitespace =
         options.value(QStringLiteral("ignoreWhitespace")).toBool(m_options.ignoreWhitespace);
@@ -2890,7 +2899,26 @@ void TextComparePage::applySessionOptions(const QJsonObject &options)
     const ViewMode mode =
         viewModeFromKey(options.value(QStringLiteral("viewMode")).toString(), ViewMode::All);
 
-    loadFiles(false);
+    // 恢复会话时页面已加载过一次文件：只有影响读取/差异结果的选项变化才需要重读，
+    // 纯显示类选项（视图模式、字号、着色、折叠、行号等）不必重复读盘。
+    const QJsonObject after = sessionOptions();
+    const bool encodingChanged =
+        before.value(QStringLiteral("leftEncoding")) != after.value(QStringLiteral("leftEncoding"))
+        || before.value(QStringLiteral("rightEncoding"))
+            != after.value(QStringLiteral("rightEncoding"));
+    const bool diffOptionsChanged =
+        before.value(QStringLiteral("ignoreCase")) != after.value(QStringLiteral("ignoreCase"))
+        || before.value(QStringLiteral("ignoreWhitespace"))
+            != after.value(QStringLiteral("ignoreWhitespace"))
+        || before.value(QStringLiteral("showMinor")) != after.value(QStringLiteral("showMinor"))
+        || before.value(QStringLiteral("alignMode")) != after.value(QStringLiteral("alignMode"));
+
+    if (encodingChanged)
+        loadFiles(false);
+    else if (diffOptionsChanged) {
+        recomputeDiff();
+        applyAllHighlights();
+    }
     applyViewMode(mode);
     updateDisplayOptions();
     updateSyntaxHighlighters();
@@ -2948,6 +2976,9 @@ void TextComparePage::applyViewState(const QJsonObject &state)
     }
     applyIgnoreState();
     updateContextActions();
+    // 隔离视图只显示当前区段：区段号恢复后要重新生成视图，否则会得到空内容。
+    if (m_viewMode == ViewMode::Isolated)
+        applyViewMode(ViewMode::Isolated);
 
     const int leftValue = state.value(QStringLiteral("leftScroll")).toInt(0);
     const int rightValue = state.value(QStringLiteral("rightScroll")).toInt(0);
@@ -3239,6 +3270,14 @@ void TextComparePage::findText()
     showFindBar();
 }
 
+void TextComparePage::findNextMatch()
+{
+    if (m_findBar && m_findBar->isVisible() && m_findEdit && !m_findEdit->text().isEmpty())
+        findNext(false);
+    else
+        showFindBar();
+}
+
 void TextComparePage::showFindBar()
 {
     if (!m_findBar)
@@ -3426,13 +3465,17 @@ bool TextComparePage::writeSideToDisk(bool leftSide, const QString &text, QStrin
     if (file.text.endsWith(QLatin1Char('\n')) && !output.endsWith(QLatin1Char('\n')))
         output.append(QLatin1Char('\n'));
 
+    // BOM 只在编码与 BOM 类型一致时保留：切换编码后仍写原 BOM 会让文件解码错乱。
     QByteArray bom;
-    if (file.raw.startsWith("\xEF\xBB\xBF"))
-        bom = QByteArray("\xEF\xBB\xBF");
-    else if (file.raw.startsWith("\xFF\xFE"))
-        bom = QByteArray("\xFF\xFE");
-    else if (file.raw.startsWith("\xFE\xFF"))
-        bom = QByteArray("\xFE\xFF");
+    if (encoding.startsWith(QLatin1String("UTF-8"))) {
+        if (file.raw.startsWith("\xEF\xBB\xBF"))
+            bom = QByteArray("\xEF\xBB\xBF");
+    } else if (encoding.startsWith(QLatin1String("UTF-16"))) {
+        if (file.raw.startsWith("\xFF\xFE"))
+            bom = QByteArray("\xFF\xFE");
+        else if (file.raw.startsWith("\xFE\xFF"))
+            bom = QByteArray("\xFE\xFF");
+    }
 
     return writeTextToPath(path, output, encoding, file.eol, bom, errorMessage);
 }

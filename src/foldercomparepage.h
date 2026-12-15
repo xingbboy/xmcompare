@@ -54,6 +54,7 @@ public:
     void applySessionOptions(const QJsonObject &options) override;
     QJsonObject viewState() const override;
     void applyViewState(const QJsonObject &state) override;
+    void applyViewStateNow(const QJsonObject &state);
 
     bool lastCompareOk() const { return m_lastCompareOk; }
     bool lastCompareCancelled() const { return m_lastCancelled; }
@@ -292,6 +293,12 @@ private:
     QAction *m_issuesAction = nullptr;
     QAction *m_prevDiffAction = nullptr;
     QAction *m_nextDiffAction = nullptr;
+    // 右键菜单里带快捷键的项做成常驻动作，菜单关闭后快捷键仍然有效。
+    QAction *m_comparePairAction = nullptr;
+    QAction *m_alignPairAction = nullptr;
+    QAction *m_copyToOtherSideAction = nullptr;
+    QAction *m_newFolderShortcutAction = nullptr;
+    QAction *m_refreshSelectionAction = nullptr;
 
     QComboBox *m_filterEdit = nullptr;
     QAction *m_applyFilterAction = nullptr;
@@ -341,7 +348,14 @@ private:
     bool m_syncScrollEnabled = true;
     bool m_syncSelectionEnabled = true;
     bool m_pendingResultDialog = false;
+    // 扫描未完成时先记下视图状态，等模型建好后再应用，避免滚动/选中被空模型吞掉。
+    QJsonObject m_pendingViewState;
     int m_pendingLeftScroll = -1;
     int m_pendingRightScroll = -1;
+    // 重新扫描前引擎会释放旧节点树，模型必须先清空以免条目里残留悬空指针；
+    // 选中项暂存下来，等扫描结束重建模型时再恢复。
+    QStringList m_pendingSelectionLeft;
+    QStringList m_pendingSelectionRight;
+    bool m_pendingSelectionValid = false;
     double m_treeFontSize = 8.8;
 };

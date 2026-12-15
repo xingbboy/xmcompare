@@ -551,6 +551,56 @@ void testAlignModes()
               .arg(replaceAuto.insertedLines));
 }
 
+// 二进制识别：无 BOM 且含 NUL 才判二进制，UTF-16（有 BOM）仍按文本处理。
+void testBinaryDetection(const QString &tempDir)
+{
+    TextCompareEngine engine;
+    QString error;
+
+    const QString binPath = tempDir + QStringLiteral("/blob.bin");
+    {
+        QFile file(binPath);
+        if (file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            file.write(QByteArray("PK\x03\x04", 4));
+            file.write(QByteArray(1, '\0'));
+            file.write(QByteArray("payload", 7));
+        }
+    }
+    TextFileData binaryData;
+    const bool binaryOk = engine.loadFile(binPath, QString(), &binaryData, &error);
+    check(QStringLiteral("二进制识别：文件可读"), binaryOk && binaryData.ok, error);
+    check(QStringLiteral("二进制识别：无 BOM 含 NUL 判为二进制"), binaryData.binary);
+
+    const QString utf16Path = tempDir + QStringLiteral("/utf16.txt");
+    {
+        QFile file(utf16Path);
+        if (file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            file.write(QByteArray("\xFF\xFE", 2));
+            QByteArray payload;
+            payload.append('A');
+            payload.append('\0');
+            payload.append('B');
+            payload.append('\0');
+            file.write(payload);
+        }
+    }
+    TextFileData utf16Data;
+    engine.loadFile(utf16Path, QString(), &utf16Data, &error);
+    check(QStringLiteral("二进制识别：UTF-16 BOM 不判为二进制"), !utf16Data.binary);
+    check(QStringLiteral("二进制识别：UTF-16 文本解码正确"), utf16Data.text == QStringLiteral("AB"),
+          utf16Data.text);
+
+    const QString textPath = tempDir + QStringLiteral("/plain.txt");
+    {
+        QFile file(textPath);
+        if (file.open(QIODevice::WriteOnly | QIODevice::Truncate))
+            file.write("plain text\n");
+    }
+    TextFileData plainData;
+    engine.loadFile(textPath, QString(), &plainData, &error);
+    check(QStringLiteral("二进制识别：纯文本不判为二进制"), !plainData.binary);
+}
+
 void runUnitTests(const QString &tempDir)
 {
     std::printf("=== XmCompare 单元测试 ===\n");
@@ -562,6 +612,7 @@ void runUnitTests(const QString &tempDir)
     testEolAndEncoding();
     testContentCompareModes(tempDir);
     testDifferenceReasons(tempDir);
+    testBinaryDetection(tempDir);
 
     std::printf("\n结果：通过 %d 项，失败 %d 项\n", gPass, gFail);
     for (const QString &name : gFailed)

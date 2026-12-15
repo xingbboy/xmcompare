@@ -31,6 +31,8 @@ struct TextFileData {
     QString typeName;
     QDateTime modified;
     qint64 size = 0;
+    // 无 BOM 且含 NUL 字节的文件按二进制处理：仍可比较，但不允许按文本编辑保存。
+    bool binary = false;
     // 非空表示文件进入了只读模式（超大文件），内容仍可比较、查找与导航。
     QString readOnlyReason;
 };

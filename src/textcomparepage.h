@@ -40,6 +40,7 @@ public:
     void copySelection() override;
     bool supportsFind() const override { return true; }
     void findText() override;
+    void findNextMatch() override;
 
     bool supportsSyntaxHighlight() const override { return true; }
     bool syntaxHighlightEnabled() const override { return m_syntaxEnabled; }

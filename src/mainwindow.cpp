@@ -179,7 +179,7 @@ void MainWindow::buildMenus()
     m_findNextAction->setShortcut(QKeySequence(QStringLiteral("F3")));
     connect(m_findNextAction, &QAction::triggered, this, [this]() {
         if (ComparePage *page = currentComparePage(); page && page->supportsFind())
-            page->findText();
+            page->findNextMatch();
     });
 
     QMenu *viewMenu = bar->addMenu(QStringLiteral("视图(&V)"));

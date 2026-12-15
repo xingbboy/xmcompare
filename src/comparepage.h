@@ -29,6 +29,8 @@ public:
     virtual void copySelection() = 0;
     virtual bool supportsFind() const { return false; }
     virtual void findText() { }
+    // 查找下一个：没有查找面板时等同于打开查找。
+    virtual void findNextMatch() { findText(); }
 
     virtual bool supportsSyntaxHighlight() const { return false; }
     virtual bool syntaxHighlightEnabled() const { return false; }
