@@ -6,7 +6,9 @@
 #include <QHash>
 #include <QList>
 #include <QModelIndex>
+#include <QPoint>
 #include <QSet>
+#include <QStringList>
 #include <QVector>
 
 #include <functional>
@@ -62,6 +64,7 @@ public:
 
 signals:
     void textCompareRequested(const QString &leftPath, const QString &rightPath);
+    void newFolderViewRequested(const QString &leftPath, const QString &rightPath);
 
 protected:
     void dragEnterEvent(QDragEnterEvent *event) override;
@@ -85,6 +88,25 @@ private:
         StatusColorRole,
         ExistsRole,
         IsDirRole
+    };
+
+    // 右键菜单需要的选择快照：一次性算好选择范围与两侧存在情况，
+    // 菜单项启用状态完全由它推导，避免逐项重复扫描模型。
+    struct SelectionSnapshot {
+        QStringList paths;      // 去重后的相对路径，先左侧后右侧
+        QStringList leftPaths;  // 左侧树中的选中项
+        QStringList rightPaths; // 右侧树中的选中项
+        int total = 0;
+        int existingOnActive = 0;  // 活动侧存在的条目数
+        int existingOnOther = 0;   // 另一侧存在的条目数
+        int filesOnActive = 0;
+        int dirsOnActive = 0;
+        int filesAnySide = 0;
+        bool multi = false;
+        bool hasDir = false;
+        bool hasFile = false;
+        bool hasLeft = false;
+        bool hasRight = false;
     };
 
     void buildUi();
@@ -125,8 +147,32 @@ private:
     void copySelectionToOtherSide();
     void copySelectionToSide(bool leftTarget);
     void copyPathsToSide(const QStringList &paths, bool leftTarget);
+    void transferPathsToSide(const QStringList &paths, bool leftTarget, bool moveSource);
+    void transferSelectionToFolder(bool moveSource);
     void deleteSelection();
     void openTextCompareForSelection();
+
+    void showContextMenu(QTreeView *tree, bool leftSide, const QPoint &pos);
+    SelectionSnapshot captureSelection() const;
+    const FolderNode *currentActiveNode() const;
+    const FolderEntry *activeEntryFor(const FolderNode *node) const;
+    void openFolderForSelection();
+    void expandSelectedFolders(bool expand);
+    void setSelectionAsBaseFolder(bool otherSide);
+    void openSelectionInNewView();
+    void openSelectionWithProgram(const QString &mode);
+    void alignOtherSide();
+    void compareContentsForSelection();
+    void renameSelection();
+    void showPropertiesForSelection();
+    void touchSelection();
+    void excludeSelection();
+    void createFolderOnActiveSide();
+    void copySelectionNamesToClipboard();
+    void copySelectionPathsToClipboard(bool absolute);
+    void setSelectionIgnored(bool ignored);
+    void showIgnoredPathsDialog();
+    void alignScrollAndSelection();
     void setStatusFilter(StatusFilter filter);
     void updateDisplayActions();
     void sortByColumn(int column);
@@ -210,6 +256,7 @@ private:
     QHash<QString, QModelIndex> m_rightIndexByPath;
     QHash<QString, const FolderNode *> m_nodeByPath;
     QSet<QString> m_expandedPaths;
+    QSet<QString> m_ignoredPaths;
 
     QTimer *m_scanTimer = nullptr;
     bool m_scanRunning = false;

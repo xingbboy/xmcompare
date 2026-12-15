@@ -83,6 +83,24 @@ void arrowHead(QPainter &p, const QPointF &tip, const QColor &color, qreal size 
     p.drawLine(tip, QPointF(tip.x() - size * 0.65, tip.y() + size * 0.65));
 }
 
+// 任意方向的箭头：从 from 画到 tip，箭头尖端在 tip。
+void drawArrowToward(QPainter &p, const QPointF &from, const QPointF &tip, const QColor &color,
+                     qreal width = 2.2, qreal head = 5.2)
+{
+    p.setPen(QPen(color, width, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    p.setBrush(Qt::NoBrush);
+    p.drawLine(from, tip);
+
+    const QPointF delta = tip - from;
+    const qreal length = std::hypot(delta.x(), delta.y());
+    if (length < 0.001)
+        return;
+    const QPointF unit(delta.x() / length, delta.y() / length);
+    const QPointF normal(-unit.y(), unit.x());
+    p.drawLine(tip, tip - unit * head + normal * head * 0.62);
+    p.drawLine(tip, tip - unit * head - normal * head * 0.62);
+}
+
 void drawCheck(QPainter &p, const QPointF &center, qreal radius, const QColor &color)
 {
     p.setPen(QPen(color, 1.5));
@@ -608,6 +626,68 @@ QIcon buildIcon(IconKind kind)
         p.setBrush(QColor(0xf5, 0xf9, 0xff));
         p.drawEllipse(QPointF(14.0, 14.0), 8.0, 8.0);
         p.drawLine(QPointF(20.0, 20.0), QPointF(28.0, 28.0));
+        break;
+    }
+    case IconKind::CompareContent: {
+        QFont font = p.font();
+        font.setPixelSize(15);
+        font.setBold(true);
+        p.setFont(font);
+        p.setPen(QPen(kGreen, 1.0));
+        p.drawText(QRectF(1.0, 2.0, 14.0, 28.0), Qt::AlignCenter, QStringLiteral("="));
+        p.setPen(QPen(kBlue, 1.0));
+        p.drawText(QRectF(15.0, 2.0, 16.0, 28.0), Qt::AlignCenter, QStringLiteral("?"));
+        break;
+    }
+    case IconKind::CopySide: {
+        drawArrowToward(p, QPointF(4.0, 16.0), QPointF(28.0, 16.0), kYellow.darker(135), 2.6, 6.0);
+        break;
+    }
+    case IconKind::MoveSide: {
+        drawArrowToward(p, QPointF(4.0, 16.0), QPointF(28.0, 16.0), kRed, 2.6, 6.0);
+        break;
+    }
+    case IconKind::CopyFolder: {
+        drawFolder(p, QRectF(12.0, 15.0, 18.0, 14.0), kYellow);
+        drawArrowToward(p, QPointF(17.0, 22.0), QPointF(5.0, 9.0), kYellow.darker(135), 2.2, 5.2);
+        break;
+    }
+    case IconKind::MoveFolder: {
+        drawFolder(p, QRectF(12.0, 15.0, 18.0, 14.0), QColor(0xf0, 0xd2, 0xd2));
+        drawArrowToward(p, QPointF(17.0, 22.0), QPointF(5.0, 9.0), kRed, 2.2, 5.2);
+        break;
+    }
+    case IconKind::Rename: {
+        p.setPen(QPen(kSteel.darker(130), 1.2));
+        p.setBrush(QColor(0xcf, 0xdc, 0xe8));
+        QPolygonF pencil;
+        pencil << QPointF(6.0, 26.0) << QPointF(8.0, 19.0) << QPointF(21.0, 6.0)
+               << QPointF(26.0, 11.0) << QPointF(13.0, 24.0);
+        p.drawPolygon(pencil);
+        p.setPen(QPen(kSteel.darker(150), 1.2));
+        p.drawLine(QPointF(8.5, 20.0), QPointF(12.5, 24.0));
+        break;
+    }
+    case IconKind::Clock: {
+        p.setPen(QPen(kSteel.darker(120), 1.6));
+        p.setBrush(QColor(0xff, 0xff, 0xff));
+        p.drawEllipse(QPointF(16.0, 16.0), 11.0, 11.0);
+        p.setPen(QPen(kBlue, 2.0, Qt::SolidLine, Qt::RoundCap));
+        p.drawLine(QPointF(16.0, 16.0), QPointF(16.0, 8.5));
+        p.drawLine(QPointF(16.0, 16.0), QPointF(22.0, 19.0));
+        break;
+    }
+    case IconKind::NewFolder: {
+        drawFolder(p, QRectF(1.5, 7.0, 22.0, 18.0));
+        p.setPen(QPen(kGreen.darker(140), 2.2, Qt::SolidLine, Qt::RoundCap));
+        p.drawLine(QPointF(24.0, 17.0), QPointF(24.0, 28.0));
+        p.drawLine(QPointF(18.5, 22.5), QPointF(29.5, 22.5));
+        break;
+    }
+    case IconKind::Remove: {
+        p.setPen(QPen(kRed, 3.0, Qt::SolidLine, Qt::RoundCap));
+        p.drawLine(QPointF(8.0, 8.0), QPointF(24.0, 24.0));
+        p.drawLine(QPointF(24.0, 8.0), QPointF(8.0, 24.0));
         break;
     }
     }

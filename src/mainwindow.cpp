@@ -334,6 +334,10 @@ ComparePage *MainWindow::addComparePage(ComparePage *page, bool activate)
                 [this](const QString &left, const QString &right) {
                     openSession(SessionType::Text, left, right);
                 });
+        connect(folderPage, &FolderComparePage::newFolderViewRequested, this,
+                [this](const QString &left, const QString &right) {
+                    openSession(SessionType::Folder, left, right);
+                });
     }
 
     if (activate) {

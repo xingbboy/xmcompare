@@ -53,7 +53,16 @@ enum class IconKind {
     Merge,
     Settings,
     Pin,
-    Search
+    Search,
+    CompareContent,
+    CopySide,
+    MoveSide,
+    CopyFolder,
+    MoveFolder,
+    Rename,
+    Clock,
+    NewFolder,
+    Remove
 };
 
 QIcon makeIcon(IconKind kind);
