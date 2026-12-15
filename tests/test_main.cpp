@@ -339,6 +339,156 @@ void testContentCompareModes(const QString &tempDir)
               && found);
 }
 
+void collectReasonDump(const FolderNode *node, const QString &prefix, QStringList *out)
+{
+    for (const auto &child : node->children) {
+        const QString path = prefix.isEmpty() ? child->name
+                                              : prefix + QLatin1Char('/') + child->name;
+        out->append(QStringLiteral("%1|%2|%3")
+                        .arg(path)
+                        .arg(int(child->status))
+                        .arg(int(child->reason)));
+        collectReasonDump(child.get(), path, out);
+    }
+}
+
+// 差异原因：按「类型 → 大小 → 内容 → 时间」取第一个成立的原因，且同样输入结果一致。
+void testDifferenceReasons(const QString &tempDir)
+{
+    const QString left = tempDir + QStringLiteral("/reason-left");
+    const QString right = tempDir + QStringLiteral("/reason-right");
+    QDir(left).removeRecursively();
+    QDir(right).removeRecursively();
+    QDir().mkpath(left);
+    QDir().mkpath(right);
+
+    const auto setModified = [](const QString &path, const QDateTime &when) {
+        QFile file(path);
+        if (file.open(QIODevice::ReadWrite))
+            file.setFileTime(when, QFileDevice::FileModificationTime);
+    };
+
+    writeFile(left + QStringLiteral("/same.txt"), QByteArray("same"));
+    writeFile(right + QStringLiteral("/same.txt"), QByteArray("same"));
+    const QDateTime base(QDate(2024, 1, 2), QTime(3, 4, 5));
+    setModified(left + QStringLiteral("/same.txt"), base);
+    setModified(right + QStringLiteral("/same.txt"), base);
+
+    writeFile(left + QStringLiteral("/size.txt"), QByteArray("abc"));
+    writeFile(right + QStringLiteral("/size.txt"), QByteArray("abcdef"));
+
+    writeFile(left + QStringLiteral("/time.txt"), QByteArray("same"));
+    writeFile(right + QStringLiteral("/time.txt"), QByteArray("same"));
+    setModified(left + QStringLiteral("/time.txt"), base);
+    setModified(right + QStringLiteral("/time.txt"), base.addSecs(3600));
+
+    QByteArray payload(64, 'x');
+    QByteArray changed = payload;
+    changed[10] = 'y';
+    writeFile(left + QStringLiteral("/content.bin"), payload);
+    writeFile(right + QStringLiteral("/content.bin"), changed);
+
+    writeFile(left + QStringLiteral("/onlyleft.txt"), QByteArray("l"));
+    writeFile(right + QStringLiteral("/onlyright.txt"), QByteArray("r"));
+
+    writeFile(left + QStringLiteral("/clash"), QByteArray("file on left"));
+    QDir().mkpath(right + QStringLiteral("/clash"));
+
+    writeFile(left + QStringLiteral("/sub/shared.txt"), QByteArray("shared"));
+    writeFile(right + QStringLiteral("/sub/shared.txt"), QByteArray("shared"));
+    writeFile(left + QStringLiteral("/sub/extra.txt"), QByteArray("extra"));
+
+    const auto reasonFor = [&](const FolderCompareOptions &options, const QString &name,
+                               EntryStatus *status) {
+        FolderCompareEngine engine;
+        engine.setOptions(options);
+        QString error;
+        if (!engine.compare(left, right, &error)) {
+            *status = EntryStatus::Same;
+            return DifferenceReason::None;
+        }
+        const FolderNode *node = findNodeByRelativePath(engine.root(), name);
+        if (!node) {
+            *status = EntryStatus::Same;
+            return DifferenceReason::None;
+        }
+        *status = node->status;
+        return node->reason;
+    };
+
+    FolderCompareOptions fast;
+    EntryStatus status = EntryStatus::Same;
+    DifferenceReason reason = reasonFor(fast, QStringLiteral("same.txt"), &status);
+    check(QStringLiteral("差异原因：相同文件没有原因"),
+          status == EntryStatus::Same && reason == DifferenceReason::None,
+          QStringLiteral("status=%1 reason=%2").arg(int(status)).arg(int(reason)));
+
+    reason = reasonFor(fast, QStringLiteral("size.txt"), &status);
+    check(QStringLiteral("差异原因：大小不同"),
+          status == EntryStatus::Different && reason == DifferenceReason::SizeDifferent,
+          QStringLiteral("status=%1 reason=%2").arg(int(status)).arg(int(reason)));
+
+    reason = reasonFor(fast, QStringLiteral("time.txt"), &status);
+    check(QStringLiteral("差异原因：修改时间不同"),
+          status == EntryStatus::Different && reason == DifferenceReason::TimestampDifferent,
+          QStringLiteral("status=%1 reason=%2").arg(int(status)).arg(int(reason)));
+
+    reason = reasonFor(fast, QStringLiteral("onlyleft.txt"), &status);
+    check(QStringLiteral("差异原因：仅左侧存在"),
+          status == EntryStatus::LeftOnly && reason == DifferenceReason::LeftOnly,
+          QStringLiteral("status=%1 reason=%2").arg(int(status)).arg(int(reason)));
+
+    reason = reasonFor(fast, QStringLiteral("onlyright.txt"), &status);
+    check(QStringLiteral("差异原因：仅右侧存在"),
+          status == EntryStatus::RightOnly && reason == DifferenceReason::RightOnly,
+          QStringLiteral("status=%1 reason=%2").arg(int(status)).arg(int(reason)));
+
+    reason = reasonFor(fast, QStringLiteral("clash"), &status);
+    check(QStringLiteral("差异原因：一侧文件夹一侧文件"),
+          status == EntryStatus::Different && reason == DifferenceReason::TypeMismatch,
+          QStringLiteral("status=%1 reason=%2").arg(int(status)).arg(int(reason)));
+
+    reason = reasonFor(fast, QStringLiteral("sub"), &status);
+    check(QStringLiteral("差异原因：文件夹因子项不同"),
+          status == EntryStatus::Different && reason == DifferenceReason::ChildDifferent,
+          QStringLiteral("status=%1 reason=%2").arg(int(status)).arg(int(reason)));
+
+    FolderCompareOptions byContent;
+    byContent.compareContents = true;
+    byContent.contentMode = ContentCompareMode::Crc;
+    reason = reasonFor(byContent, QStringLiteral("content.bin"), &status);
+    check(QStringLiteral("差异原因：内容不同（CRC）"),
+          status == EntryStatus::Different && reason == DifferenceReason::ContentDifferent,
+          QStringLiteral("status=%1 reason=%2").arg(int(status)).arg(int(reason)));
+
+    reason = reasonFor(byContent, QStringLiteral("same.txt"), &status);
+    check(QStringLiteral("差异原因：内容相同视为无差异"),
+          status == EntryStatus::Same && reason == DifferenceReason::None,
+          QStringLiteral("status=%1 reason=%2").arg(int(status)).arg(int(reason)));
+
+    check(QStringLiteral("差异原因：名称与枚举一致"),
+          differenceReasonName(DifferenceReason::SizeDifferent) == QStringLiteral("大小不同")
+              && differenceReasonName(DifferenceReason::ChildDifferent)
+                  == QStringLiteral("子项存在差异"));
+
+    // 同样的输入必须得到同样的结果：连续两次比较的状态与原因完全一致。
+    const auto dump = [&]() {
+        FolderCompareOptions options;
+        FolderCompareEngine engine;
+        engine.setOptions(options);
+        QStringList lines;
+        QString error;
+        if (engine.compare(left, right, &error))
+            collectReasonDump(engine.root(), QString(), &lines);
+        return lines;
+    };
+    const QStringList first = dump();
+    const QStringList second = dump();
+    check(QStringLiteral("差异原因：重复比较结果一致"),
+          !first.isEmpty() && first == second,
+          QStringLiteral("%1 项").arg(first.size()));
+}
+
 void testAlignModes()
 {
     TextCompareEngine engine;
@@ -411,6 +561,7 @@ void runUnitTests(const QString &tempDir)
     testSessionStore(tempDir);
     testEolAndEncoding();
     testContentCompareModes(tempDir);
+    testDifferenceReasons(tempDir);
 
     std::printf("\n结果：通过 %d 项，失败 %d 项\n", gPass, gFail);
     for (const QString &name : gFailed)

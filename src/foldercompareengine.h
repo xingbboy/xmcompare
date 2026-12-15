@@ -30,6 +30,22 @@ QString contentCompareModeKey(ContentCompareMode mode);
 ContentCompareMode contentCompareModeFromKey(const QString &key,
                                              ContentCompareMode fallback = ContentCompareMode::Crc);
 
+// 判为不同的首个决定性原因：按「类型 → 大小 → 内容 → 时间」的顺序取第一个成立的项，
+// 保证同样的输入得到同样的原因；界面提示、汇总统计与导出都使用这个口径。
+enum class DifferenceReason {
+    None,
+    LeftOnly,
+    RightOnly,
+    TypeMismatch,
+    SizeDifferent,
+    TimestampDifferent,
+    ContentDifferent,
+    ContentUnreadable,
+    ChildDifferent
+};
+
+QString differenceReasonName(DifferenceReason reason);
+
 struct FolderCompareOptions {
     bool compareTimestamps = true;
     int timestampToleranceSeconds = 2;
@@ -64,6 +80,7 @@ struct FolderNode {
     FolderEntry left;
     FolderEntry right;
     EntryStatus status = EntryStatus::Same;
+    DifferenceReason reason = DifferenceReason::None;
     int depth = 0;
     FolderNode *parent = nullptr;
     std::vector<std::unique_ptr<FolderNode>> children;

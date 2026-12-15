@@ -313,6 +313,31 @@ ContentCompareMode contentCompareModeFromKey(const QString &key, ContentCompareM
     return fallback;
 }
 
+QString differenceReasonName(DifferenceReason reason)
+{
+    switch (reason) {
+    case DifferenceReason::LeftOnly:
+        return QStringLiteral("仅左侧存在");
+    case DifferenceReason::RightOnly:
+        return QStringLiteral("仅右侧存在");
+    case DifferenceReason::TypeMismatch:
+        return QStringLiteral("一侧是文件夹、一侧是文件");
+    case DifferenceReason::SizeDifferent:
+        return QStringLiteral("大小不同");
+    case DifferenceReason::TimestampDifferent:
+        return QStringLiteral("修改时间不同");
+    case DifferenceReason::ContentDifferent:
+        return QStringLiteral("内容不同");
+    case DifferenceReason::ContentUnreadable:
+        return QStringLiteral("内容无法读取");
+    case DifferenceReason::ChildDifferent:
+        return QStringLiteral("子项存在差异");
+    case DifferenceReason::None:
+    default:
+        return QStringLiteral("无差异");
+    }
+}
+
 bool FolderCompareEngine::filesEqual(const QString &leftPath, const QString &rightPath,
                                      ContentCompareMode mode, qint64 *differAt, QString *error)
 {
@@ -732,18 +757,30 @@ void FolderCompareEngine::addIssue(const QString &relativePath, const QString &s
 
 EntryStatus FolderCompareEngine::evaluateFile(FolderNode *node) const
 {
-    if (!node->left.exists)
-        return node->right.exists ? EntryStatus::RightOnly : EntryStatus::Same;
-    if (!node->right.exists)
-        return EntryStatus::LeftOnly;
+    node->reason = DifferenceReason::None;
 
-    if (node->left.isDir != node->right.isDir)
+    if (!node->left.exists) {
+        if (!node->right.exists)
+            return EntryStatus::Same;
+        node->reason = DifferenceReason::RightOnly;
+        return EntryStatus::RightOnly;
+    }
+    if (!node->right.exists) {
+        node->reason = DifferenceReason::LeftOnly;
+        return EntryStatus::LeftOnly;
+    }
+
+    if (node->left.isDir != node->right.isDir) {
+        node->reason = DifferenceReason::TypeMismatch;
         return EntryStatus::Different;
+    }
 
     if (node->left.isDir) {
         for (const auto &child : node->children) {
-            if (child->status != EntryStatus::Same)
+            if (child->status != EntryStatus::Same) {
+                node->reason = DifferenceReason::ChildDifferent;
                 return EntryStatus::Different;
+            }
         }
         return EntryStatus::Same;
     }
@@ -753,23 +790,34 @@ EntryStatus FolderCompareEngine::evaluateFile(FolderNode *node) const
         || m_options.sizeMode == SizeCompareMode::Ignore;
     if (!skipSize) {
         if (m_options.sizeMode == SizeCompareMode::Tolerance) {
-            if (qAbs(node->left.size - node->right.size) > m_options.sizeToleranceBytes)
+            if (qAbs(node->left.size - node->right.size) > m_options.sizeToleranceBytes) {
+                node->reason = DifferenceReason::SizeDifferent;
                 return EntryStatus::Different;
+            }
         } else if (node->left.size != node->right.size) {
+            node->reason = DifferenceReason::SizeDifferent;
             return EntryStatus::Different;
         }
     }
 
     // 内容比较以内容为准：大小相同但时间戳不同、内容相同则视为相同。
     if (m_options.compareContents) {
-        const bool same = filesEqual(node->left.path, node->right.path, m_options.contentMode);
-        return same ? EntryStatus::Same : EntryStatus::Different;
+        QString error;
+        const bool same = filesEqual(node->left.path, node->right.path, m_options.contentMode,
+                                     nullptr, &error);
+        if (same)
+            return EntryStatus::Same;
+        node->reason = error.isEmpty() ? DifferenceReason::ContentDifferent
+                                       : DifferenceReason::ContentUnreadable;
+        return EntryStatus::Different;
     }
 
     if (m_options.compareTimestamps) {
         const qint64 delta = qAbs(node->left.modified.secsTo(node->right.modified));
-        if (delta > m_options.timestampToleranceSeconds)
+        if (delta > m_options.timestampToleranceSeconds) {
+            node->reason = DifferenceReason::TimestampDifferent;
             return EntryStatus::Different;
+        }
     }
 
     return EntryStatus::Same;
@@ -777,22 +825,10 @@ EntryStatus FolderCompareEngine::evaluateFile(FolderNode *node) const
 
 EntryStatus FolderCompareEngine::evaluateTree(FolderNode *node)
 {
-    if (!node->left.exists)
-        return node->status = node->right.exists ? EntryStatus::RightOnly : EntryStatus::Same;
-    if (!node->right.exists)
-        return node->status = EntryStatus::LeftOnly;
-    if (node->left.isDir != node->right.isDir)
-        return node->status = EntryStatus::Different;
-
-    if (!node->left.isDir)
-        return node->status = evaluateFile(node);
-
-    EntryStatus result = EntryStatus::Same;
-    for (auto &child : node->children) {
-        if (evaluateTree(child.get()) != EntryStatus::Same)
-            result = EntryStatus::Different;
-    }
-    return node->status = result;
+    // 先算子项，目录的状态与原因都来自子项，保证自底向上的结果一致。
+    for (auto &child : node->children)
+        evaluateTree(child.get());
+    return node->status = evaluateFile(node);
 }
 
 void FolderCompareEngine::finishCompare()

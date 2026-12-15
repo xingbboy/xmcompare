@@ -109,6 +109,49 @@ private:
         bool hasRight = false;
     };
 
+    // 比较结果的汇总口径：按当前比较结果统计，已忽略项单独计数、不计入差异分类。
+    struct CompareSummary {
+        int sameFiles = 0;
+        int leftOnlyFiles = 0;
+        int rightOnlyFiles = 0;
+        int sizeDifferentFiles = 0;
+        int timeDifferentFiles = 0;
+        int contentDifferentFiles = 0;
+        int contentUnreadableFiles = 0;
+        int typeDifferentFiles = 0;
+        int sameDirs = 0;
+        int differentDirs = 0;
+        int leftOnlyDirs = 0;
+        int rightOnlyDirs = 0;
+        int ignoredEntries = 0;
+
+        int totalFiles() const
+        {
+            return sameFiles + leftOnlyFiles + rightOnlyFiles + sizeDifferentFiles
+                + timeDifferentFiles + contentDifferentFiles + contentUnreadableFiles
+                + typeDifferentFiles;
+        }
+        int totalDirs() const
+        {
+            return sameDirs + differentDirs + leftOnlyDirs + rightOnlyDirs;
+        }
+    };
+
+    // 比较结果清单的一行：排序、加表、导出共用同一份数据，保证口径一致。
+    struct CompareResultRow {
+        QString path;
+        EntryStatus status = EntryStatus::Same;
+        DifferenceReason reason = DifferenceReason::None;
+        bool leftExists = false;
+        bool rightExists = false;
+        bool leftDir = false;
+        bool rightDir = false;
+        qint64 leftSize = 0;
+        qint64 rightSize = 0;
+        QDateTime leftModified;
+        QDateTime rightModified;
+    };
+
     void buildUi();
     QWidget *createSidePanel(bool leftSide);
     QTreeView *createTreeView(bool leftSide);
@@ -153,6 +196,18 @@ private:
     void transferSelectionToFolder(bool moveSource);
     void deleteSelection();
     void openTextCompareForSelection();
+
+    void showCompareResults();
+    CompareSummary buildCompareSummary() const;
+    QVector<CompareResultRow> buildCompareResultRows() const;
+    QString compareSummaryText() const;
+    QString buildCompareResultsCsv() const;
+    bool writeCompareResultsCsv(const QString &path, QString *error) const;
+    void exportCompareResults();
+    void goToNextDifference(bool forward);
+    QList<const FolderNode *> visibleDifferenceNodes() const;
+    void revealNode(const QString &path);
+    QString describeDifference(const FolderNode *node) const;
 
     void showContextMenu(QTreeView *tree, bool leftSide, const QPoint &pos);
     SelectionSnapshot captureSelection() const;
@@ -235,6 +290,8 @@ private:
     QAction *m_syncSelectionAction = nullptr;
     QAction *m_cancelScanAction = nullptr;
     QAction *m_issuesAction = nullptr;
+    QAction *m_prevDiffAction = nullptr;
+    QAction *m_nextDiffAction = nullptr;
 
     QComboBox *m_filterEdit = nullptr;
     QAction *m_applyFilterAction = nullptr;

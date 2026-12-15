@@ -58,6 +58,7 @@
 #include <QStyle>
 #include <QStyledItemDelegate>
 #include <QStyleOptionViewItem>
+#include <QTableWidget>
 #include <QTimer>
 #include <QToolBar>
 #include <QToolButton>
@@ -415,6 +416,43 @@ SizeCompareMode sizeModeFromKey(const QString &key, SizeCompareMode fallback)
     return fallback;
 }
 
+QString sizeModeDisplayName(const FolderCompareOptions &options)
+{
+    switch (options.sizeMode) {
+    case SizeCompareMode::Ignore:
+        return QStringLiteral("忽略大小");
+    case SizeCompareMode::Tolerance:
+        return QStringLiteral("允许差值 %1 字节").arg(options.sizeToleranceBytes);
+    case SizeCompareMode::Compare:
+    default:
+        return QStringLiteral("精确比较");
+    }
+}
+
+// CSV 字段：含逗号、引号或换行时加引号并把内部引号翻倍。
+QString csvField(const QString &value)
+{
+    if (value.contains(QLatin1Char(',')) || value.contains(QLatin1Char('"'))
+        || value.contains(QLatin1Char('\n')) || value.contains(QLatin1Char('\r'))) {
+        QString escaped = value;
+        escaped.replace(QLatin1Char('"'), QLatin1String("\"\""));
+        return QLatin1Char('"') + escaped + QLatin1Char('"');
+    }
+    return value;
+}
+
+QString sizeCellText(bool exists, bool isDir, qint64 size)
+{
+    if (!exists || isDir)
+        return QStringLiteral("—");
+    return formatBytesExact(size);
+}
+
+QString reasonCellText(EntryStatus status, DifferenceReason reason)
+{
+    return status == EntryStatus::Different ? differenceReasonName(reason) : QStringLiteral("—");
+}
+
 QString editTextFromList(const QStringList &list)
 {
     return list.join(QStringLiteral("; "));
@@ -565,6 +603,21 @@ void FolderComparePage::createToolbar()
     displayMenu->addSeparator();
     displayMenu->addAction(QStringLiteral("已忽略项…"), this,
                            [this]() { showIgnoredPathsDialog(); });
+    displayMenu->addSeparator();
+    m_prevDiffAction = new QAction(QStringLiteral("上一处差异"), this);
+    m_prevDiffAction->setShortcut(QKeySequence(QStringLiteral("Shift+F8")));
+    m_prevDiffAction->setShortcutContext(Qt::WidgetWithChildrenShortcut);
+    addAction(m_prevDiffAction);
+    connect(m_prevDiffAction, &QAction::triggered, this,
+            [this]() { goToNextDifference(false); });
+    displayMenu->addAction(m_prevDiffAction);
+    m_nextDiffAction = new QAction(QStringLiteral("下一处差异"), this);
+    m_nextDiffAction->setShortcut(QKeySequence(QStringLiteral("F8")));
+    m_nextDiffAction->setShortcutContext(Qt::WidgetWithChildrenShortcut);
+    addAction(m_nextDiffAction);
+    connect(m_nextDiffAction, &QAction::triggered, this,
+            [this]() { goToNextDifference(true); });
+    displayMenu->addAction(m_nextDiffAction);
 
     connect(m_allAction, &QAction::triggered, this,
             [this]() { setStatusFilter(StatusFilter::All); });
@@ -639,6 +692,11 @@ void FolderComparePage::createToolbar()
                                                      QStringLiteral("比较内容(C)..."));
     connect(m_compareContentsAction, &QAction::triggered, this,
             &FolderComparePage::showCompareContentsDialog);
+    contentMenu->addSeparator();
+    QAction *resultsAction = contentMenu->addAction(makeIcon(IconKind::Info),
+                                                    QStringLiteral("比较结果(E)..."));
+    resultsAction->setToolTip(QStringLiteral("查看比较结果汇总并导出差异清单"));
+    connect(resultsAction, &QAction::triggered, this, &FolderComparePage::showCompareResults);
     m_contentAction->setMenu(contentMenu);
 
     connect(m_rulesAction, &QAction::triggered, this, &FolderComparePage::showRulesDialog);
@@ -779,6 +837,7 @@ void FolderComparePage::createToolbar()
 
     updateFilterState();
     updateContentActions();
+    updateDisplayActions();
 }
 
 QWidget *FolderComparePage::createSidePanel(bool leftSide)
@@ -1347,10 +1406,14 @@ QList<QStandardItem *> FolderComparePage::makeRow(const FolderNode *node, bool l
                                                          : IconKind::Folder)
                                                : IconKind::File));
         nameItem->setForeground(textColor);
-        nameItem->setToolTip(entry.error.isEmpty()
-                                 ? QDir::toNativeSeparators(entry.path)
-                                 : QStringLiteral("%1\n⚠ %2")
-                                       .arg(QDir::toNativeSeparators(entry.path), entry.error));
+        QString tooltip = entry.error.isEmpty()
+            ? QDir::toNativeSeparators(entry.path)
+            : QStringLiteral("%1\n⚠ %2").arg(QDir::toNativeSeparators(entry.path), entry.error);
+        // 差异原因与汇总、导出口径一致：说明这一步为什么判为不同。
+        const QString reason = describeDifference(node);
+        if (!reason.isEmpty())
+            tooltip += QStringLiteral("\n差异原因：%1").arg(reason);
+        nameItem->setToolTip(tooltip);
 
         if (!entry.isDir) {
             sizeItem->setText(formatBytesExact(entry.size));
@@ -3538,65 +3601,486 @@ void FolderComparePage::compareContentsForSelection()
 
 void FolderComparePage::showContentCompareResults()
 {
-    const FolderNode *rootNode = m_engine.root();
-    if (!rootNode) {
+    showCompareResults();
+}
+
+FolderComparePage::CompareSummary FolderComparePage::buildCompareSummary() const
+{
+    CompareSummary summary;
+    const FolderNode *root = m_engine.root();
+    if (!root)
+        return summary;
+
+    std::function<void(const FolderNode *)> walk = [&](const FolderNode *node) {
+        for (const auto &child : node->children) {
+            const FolderNode *current = child.get();
+            const QString path = relativePathForNode(current);
+            // 已忽略的条目连同子项一起不计入统计，与树里的显示口径一致。
+            if (!path.isEmpty() && m_ignoredPaths.contains(path)) {
+                ++summary.ignoredEntries;
+                continue;
+            }
+
+            const bool leftExists = current->left.exists;
+            const bool rightExists = current->right.exists;
+            const bool leftDir = leftExists && current->left.isDir;
+            const bool rightDir = rightExists && current->right.isDir;
+
+            if (leftDir && rightDir) {
+                if (current->status == EntryStatus::Same)
+                    ++summary.sameDirs;
+                else
+                    ++summary.differentDirs;
+                walk(current);
+                continue;
+            }
+
+            if (leftExists && rightExists) {
+                if (leftDir != rightDir) {
+                    ++summary.typeDifferentFiles;
+                    continue;
+                }
+                switch (current->status) {
+                case EntryStatus::Same:
+                    ++summary.sameFiles;
+                    break;
+                case EntryStatus::LeftOnly:
+                    ++summary.leftOnlyFiles;
+                    break;
+                case EntryStatus::RightOnly:
+                    ++summary.rightOnlyFiles;
+                    break;
+                case EntryStatus::Different:
+                    switch (current->reason) {
+                    case DifferenceReason::SizeDifferent:
+                        ++summary.sizeDifferentFiles;
+                        break;
+                    case DifferenceReason::TimestampDifferent:
+                        ++summary.timeDifferentFiles;
+                        break;
+                    case DifferenceReason::ContentUnreadable:
+                        ++summary.contentUnreadableFiles;
+                        break;
+                    case DifferenceReason::ContentDifferent:
+                    default:
+                        ++summary.contentDifferentFiles;
+                        break;
+                    }
+                    break;
+                }
+                continue;
+            }
+
+            // 只有一侧存在：文件夹与文件分开统计，并继续统计子项。
+            if (leftDir)
+                ++summary.leftOnlyDirs;
+            else if (rightDir)
+                ++summary.rightOnlyDirs;
+            else if (leftExists)
+                ++summary.leftOnlyFiles;
+            else
+                ++summary.rightOnlyFiles;
+            walk(current);
+        }
+    };
+    walk(root);
+
+    return summary;
+}
+
+QVector<FolderComparePage::CompareResultRow> FolderComparePage::buildCompareResultRows() const
+{
+    QVector<CompareResultRow> rows;
+    const FolderNode *root = m_engine.root();
+    if (!root)
+        return rows;
+
+    std::function<void(const FolderNode *)> walk = [&](const FolderNode *node) {
+        for (const auto &child : node->children) {
+            const FolderNode *current = child.get();
+            const QString path = relativePathForNode(current);
+            if (!path.isEmpty() && m_ignoredPaths.contains(path))
+                continue;
+
+            const bool leftDir = current->left.exists && current->left.isDir;
+            const bool rightDir = current->right.exists && current->right.isDir;
+            if (leftDir && rightDir) {
+                // 两侧都是文件夹：差异体现在子项里，避免目录行与子项重复。
+                walk(current);
+                continue;
+            }
+
+            if (current->status != EntryStatus::Same) {
+                CompareResultRow row;
+                row.path = path;
+                row.status = current->status;
+                row.reason = current->reason;
+                row.leftExists = current->left.exists;
+                row.rightExists = current->right.exists;
+                row.leftDir = leftDir;
+                row.rightDir = rightDir;
+                row.leftSize = current->left.size;
+                row.rightSize = current->right.size;
+                row.leftModified = current->left.modified;
+                row.rightModified = current->right.modified;
+                rows.append(row);
+            }
+
+            if (leftDir || rightDir)
+                walk(current);
+        }
+    };
+    walk(root);
+
+    // 固定按相对路径排序：同样的输入始终得到同样的清单顺序。
+    std::sort(rows.begin(), rows.end(), [](const CompareResultRow &a, const CompareResultRow &b) {
+        return QString::compare(a.path, b.path, Qt::CaseSensitive) < 0;
+    });
+    return rows;
+}
+
+QString FolderComparePage::compareSummaryText() const
+{
+    const CompareSummary summary = buildCompareSummary();
+
+    QStringList lines;
+    lines.append(QStringLiteral("共比较 %1 个文件、%2 个文件夹。")
+                     .arg(summary.totalFiles())
+                     .arg(summary.totalDirs()));
+
+    QString files = QStringLiteral("文件：相同 %1，大小不同 %2，修改时间不同 %3，内容不同 %4，"
+                                   "类型不同 %5，仅左侧 %6，仅右侧 %7。")
+                        .arg(summary.sameFiles)
+                        .arg(summary.sizeDifferentFiles)
+                        .arg(summary.timeDifferentFiles)
+                        .arg(summary.contentDifferentFiles)
+                        .arg(summary.typeDifferentFiles)
+                        .arg(summary.leftOnlyFiles)
+                        .arg(summary.rightOnlyFiles);
+    if (summary.contentUnreadableFiles > 0) {
+        files += QStringLiteral("其中 %1 个文件内容无法读取，按不同处理。")
+                     .arg(summary.contentUnreadableFiles);
+    }
+    lines.append(files);
+
+    lines.append(QStringLiteral("文件夹：相同 %1，含差异 %2，仅左侧 %3，仅右侧 %4。")
+                     .arg(summary.sameDirs)
+                     .arg(summary.differentDirs)
+                     .arg(summary.leftOnlyDirs)
+                     .arg(summary.rightOnlyDirs));
+
+    if (summary.ignoredEntries > 0) {
+        lines.append(QStringLiteral("已忽略 %1 项，未计入以上统计。").arg(summary.ignoredEntries));
+    }
+
+    if (m_options.compareContents) {
+        lines.append(QStringLiteral("比较方式：%1（按内容判定，忽略时间戳）；大小比较：%2。")
+                         .arg(contentModeDisplayName(true, m_options.contentMode),
+                              sizeModeDisplayName(m_options)));
+    } else {
+        lines.append(QStringLiteral("比较方式：快速比较（大小 + 时间戳）；时间容差 %1 秒；"
+                                    "大小比较：%2。")
+                         .arg(m_options.timestampToleranceSeconds)
+                         .arg(sizeModeDisplayName(m_options)));
+    }
+    return lines.join(QLatin1Char('\n'));
+}
+
+QString FolderComparePage::buildCompareResultsCsv() const
+{
+    QStringList lines;
+    lines.append(QStringLiteral("相对路径,状态,差异原因,左侧大小(字节),右侧大小(字节),"
+                                "左侧修改时间,右侧修改时间"));
+    const QVector<CompareResultRow> rows = buildCompareResultRows();
+    for (const CompareResultRow &row : rows) {
+        const bool leftFile = row.leftExists && !row.leftDir;
+        const bool rightFile = row.rightExists && !row.rightDir;
+        const QString leftSize = leftFile ? QString::number(row.leftSize) : QString();
+        const QString rightSize = rightFile ? QString::number(row.rightSize) : QString();
+        const QString leftTime = leftFile && row.leftModified.isValid()
+            ? row.leftModified.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"))
+            : QString();
+        const QString rightTime = rightFile && row.rightModified.isValid()
+            ? row.rightModified.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"))
+            : QString();
+        lines.append(QStringList{csvField(row.path), csvField(entryStatusName(row.status)),
+                                 csvField(differenceReasonName(row.reason)), csvField(leftSize),
+                                 csvField(rightSize), csvField(leftTime), csvField(rightTime)}
+                         .join(QLatin1Char(',')));
+    }
+    return lines.join(QLatin1Char('\n')) + QLatin1Char('\n');
+}
+
+bool FolderComparePage::writeCompareResultsCsv(const QString &path, QString *error) const
+{
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        if (error)
+            *error = QStringLiteral("无法写入文件：%1").arg(QDir::toNativeSeparators(path));
+        return false;
+    }
+    // 带 UTF-8 BOM，Excel 打开时才能正确识别中文。
+    file.write(QByteArrayLiteral("\xEF\xBB\xBF"));
+    file.write(buildCompareResultsCsv().toUtf8());
+    const bool ok = file.error() == QFileDevice::NoError;
+    file.close();
+    if (!ok && error)
+        *error = QStringLiteral("写入文件失败：%1").arg(QDir::toNativeSeparators(path));
+    return ok;
+}
+
+void FolderComparePage::exportCompareResults()
+{
+    const QVector<CompareResultRow> rows = buildCompareResultRows();
+    if (rows.isEmpty()) {
+        QMessageBox::information(this, QStringLiteral("导出比较结果"),
+                                 QStringLiteral("当前没有差异，无需导出。"));
+        return;
+    }
+
+    const QString start = m_leftPath.isEmpty() ? QDir::homePath() : m_leftPath;
+    const QString suggested = QDir(start).filePath(QStringLiteral("比较结果.csv"));
+    const QString path = QFileDialog::getSaveFileName(
+        this, QStringLiteral("导出比较结果"), suggested,
+        QStringLiteral("CSV 文件 (*.csv);;文本文件 (*.txt)"));
+    if (path.isEmpty())
+        return;
+
+    QString error;
+    if (!writeCompareResultsCsv(path, &error)) {
+        showErrorDialog(this, QStringLiteral("导出比较结果"), error);
+        return;
+    }
+    QMessageBox::information(this, QStringLiteral("导出比较结果"),
+                             QStringLiteral("已导出 %1 处差异到：\n%2")
+                                 .arg(rows.size())
+                                 .arg(QDir::toNativeSeparators(path)));
+}
+
+void FolderComparePage::showCompareResults()
+{
+    if (!m_engine.root()) {
         QMessageBox::information(this, QStringLiteral("比较结果"),
                                  QStringLiteral("还没有可以显示的比较结果。"));
         return;
     }
 
-    int sameCount = 0;
-    int diffCount = 0;
-    int leftOnlyCount = 0;
-    int rightOnlyCount = 0;
-    QStringList differences;
-    std::function<void(const FolderNode *)> walk = [&](const FolderNode *node) {
-        if (!node)
-            return;
-        const bool leftFile = node->left.exists && !node->left.isDir;
-        const bool rightFile = node->right.exists && !node->right.isDir;
-        if (leftFile || rightFile) {
-            switch (node->status) {
-            case EntryStatus::Same:
-                ++sameCount;
-                break;
-            case EntryStatus::Different:
-                ++diffCount;
-                if (differences.size() < 20)
-                    differences.append(relativePathForNode(node));
-                break;
-            case EntryStatus::LeftOnly:
-                ++leftOnlyCount;
-                break;
-            case EntryStatus::RightOnly:
-                ++rightOnlyCount;
-                break;
-            }
+    const QVector<CompareResultRow> rows = buildCompareResultRows();
+
+    QDialog dialog(this);
+    dialog.setObjectName(QStringLiteral("compareResultsDialog"));
+    dialog.setWindowTitle(QStringLiteral("比较结果"));
+    dialog.resize(780, 480);
+
+    auto *layout = new QVBoxLayout(&dialog);
+
+    auto *summary = new QLabel(compareSummaryText(), &dialog);
+    summary->setObjectName(QStringLiteral("compareResultsSummary"));
+    summary->setWordWrap(true);
+    summary->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    layout->addWidget(summary);
+
+    auto *table = new QTableWidget(rows.size(), 5, &dialog);
+    table->setObjectName(QStringLiteral("compareResultsTable"));
+    table->setHorizontalHeaderLabels({QStringLiteral("状态"), QStringLiteral("差异原因"),
+                                      QStringLiteral("相对路径"), QStringLiteral("左侧大小"),
+                                      QStringLiteral("右侧大小")});
+    table->verticalHeader()->setVisible(false);
+    table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    table->setSelectionBehavior(QAbstractItemView::SelectRows);
+    table->setSelectionMode(QAbstractItemView::SingleSelection);
+    table->setAlternatingRowColors(true);
+    table->setWordWrap(false);
+
+    for (int row = 0; row < rows.size(); ++row) {
+        const CompareResultRow &item = rows.at(row);
+        const QStringList cells = {
+            entryStatusName(item.status),
+            reasonCellText(item.status, item.reason),
+            item.path,
+            sizeCellText(item.leftExists, item.leftDir, item.leftSize),
+            sizeCellText(item.rightExists, item.rightDir, item.rightSize),
+        };
+        for (int column = 0; column < cells.size(); ++column) {
+            auto *cell = new QTableWidgetItem(cells.at(column));
+            cell->setFlags(cell->flags() & ~Qt::ItemIsEditable);
+            if (column == 0)
+                cell->setForeground(entryStatusTextColor(item.status));
+            if (column >= 3)
+                cell->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+            if (column == 2)
+                cell->setData(Qt::UserRole, item.path);
+            table->setItem(row, column, cell);
         }
-        for (const auto &child : node->children)
-            walk(child.get());
-    };
-    walk(rootNode);
-
-    const QString summary =
-        QStringLiteral("共比较 %1 个文件：相同 %2 个，不同 %3 个，仅左侧存在 %4 个，仅右侧存在 %5 个。"
-                       "\n比较方式：%6。")
-            .arg(sameCount + diffCount + leftOnlyCount + rightOnlyCount)
-            .arg(sameCount)
-            .arg(diffCount)
-            .arg(leftOnlyCount)
-            .arg(rightOnlyCount)
-            .arg(contentModeDisplayName(m_options.compareContents, m_options.contentMode));
-
-    QMessageBox box(this);
-    box.setWindowTitle(QStringLiteral("比较结果"));
-    box.setIcon(QMessageBox::Information);
-    box.setText(summary);
-    if (!differences.isEmpty()) {
-        box.setInformativeText(QStringLiteral("有差异的文件（最多列出 20 个）："));
-        box.setDetailedText(differences.join(QLatin1Char('\n')));
     }
-    box.exec();
+
+    QHeaderView *header = table->horizontalHeader();
+    header->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+    header->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+    header->setSectionResizeMode(2, QHeaderView::Stretch);
+    header->setSectionResizeMode(3, QHeaderView::Fixed);
+    header->setSectionResizeMode(4, QHeaderView::Fixed);
+    header->resizeSection(3, 92);
+    header->resizeSection(4, 92);
+
+    // 双击一行回到两侧定位该条目，方便在大目录里从清单跳回结果。
+    connect(table, &QTableWidget::cellDoubleClicked, &dialog,
+            [this, &dialog, table](int row, int) {
+                QTableWidgetItem *cell = table->item(row, 2);
+                const QString path = cell ? cell->data(Qt::UserRole).toString() : QString();
+                dialog.accept();
+                revealNode(path);
+            });
+
+    layout->addWidget(table, 1);
+
+    auto *buttons = new QDialogButtonBox(&dialog);
+    QPushButton *exportButton = buttons->addButton(QStringLiteral("导出为 CSV..."),
+                                                   QDialogButtonBox::ActionRole);
+    QPushButton *copyButton = buttons->addButton(QStringLiteral("复制清单"),
+                                                 QDialogButtonBox::ActionRole);
+    QPushButton *closeButton = buttons->addButton(QStringLiteral("关闭"), QDialogButtonBox::RejectRole);
+    connect(closeButton, &QPushButton::clicked, &dialog, &QDialog::reject);
+
+    connect(exportButton, &QPushButton::clicked, this, [this]() { exportCompareResults(); });
+    connect(copyButton, &QPushButton::clicked, this, [this, rows]() {
+        QStringList lines;
+        lines.append(QStringLiteral("状态\t差异原因\t相对路径\t左侧大小\t右侧大小"));
+        for (const CompareResultRow &item : rows) {
+            lines.append(QStringList{entryStatusName(item.status),
+                                     reasonCellText(item.status, item.reason), item.path,
+                                     sizeCellText(item.leftExists, item.leftDir, item.leftSize),
+                                     sizeCellText(item.rightExists, item.rightDir, item.rightSize)}
+                             .join(QLatin1Char('\t')));
+        }
+        QApplication::clipboard()->setText(lines.join(QLatin1Char('\n')));
+        QMessageBox::information(this, QStringLiteral("复制清单"),
+                                 QStringLiteral("已复制 %1 处差异到剪贴板。").arg(rows.size()));
+    });
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    layout->addWidget(buttons);
+
+    dialog.exec();
+}
+
+QString FolderComparePage::describeDifference(const FolderNode *node) const
+{
+    if (!node || node->status == EntryStatus::Same)
+        return QString();
+
+    switch (node->reason) {
+    case DifferenceReason::LeftOnly:
+    case DifferenceReason::RightOnly:
+        return differenceReasonName(node->reason);
+    case DifferenceReason::TypeMismatch:
+        return QStringLiteral("一侧是文件夹、一侧是文件（左%1，右%2）")
+            .arg(node->left.isDir ? QStringLiteral("文件夹") : QStringLiteral("文件"),
+                 node->right.isDir ? QStringLiteral("文件夹") : QStringLiteral("文件"));
+    case DifferenceReason::SizeDifferent: {
+        const auto readableSize = [](const FolderEntry &entry) {
+            if (!entry.exists || entry.isDir)
+                return QStringLiteral("—");
+            return formatBytesShort(entry.size);
+        };
+        return QStringLiteral("大小不同（左 %1，右 %2）")
+            .arg(readableSize(node->left), readableSize(node->right));
+    }
+    case DifferenceReason::TimestampDifferent: {
+        const qint64 delta = qAbs(node->left.modified.secsTo(node->right.modified));
+        return QStringLiteral("修改时间不同（相差 %1 秒；左 %2，右 %3）")
+            .arg(QString::number(delta), formatDateTime(node->left.modified),
+                 formatDateTime(node->right.modified));
+    }
+    case DifferenceReason::ContentDifferent:
+        return QStringLiteral("内容不同（%1）")
+            .arg(contentModeDisplayName(true, m_options.contentMode));
+    case DifferenceReason::ContentUnreadable:
+        return QStringLiteral("内容无法读取，按不同处理");
+    case DifferenceReason::ChildDifferent:
+        return QStringLiteral("子项存在差异");
+    case DifferenceReason::None:
+    default:
+        return QStringLiteral("差异");
+    }
+}
+
+QList<const FolderNode *> FolderComparePage::visibleDifferenceNodes() const
+{
+    QList<const FolderNode *> nodes;
+    if (!m_leftModel)
+        return nodes;
+
+    // 按当前树里的显示顺序遍历：过滤、排序、折叠都已被模型体现。
+    std::function<void(const QModelIndex &)> walk = [&](const QModelIndex &parent) {
+        const int count = m_leftModel->rowCount(parent);
+        for (int row = 0; row < count; ++row) {
+            const QModelIndex index = m_leftModel->index(row, 0, parent);
+            const FolderNode *node = nodeForIndex(index);
+            if (node) {
+                const bool leftDir = node->left.exists && node->left.isDir;
+                const bool rightDir = node->right.exists && node->right.isDir;
+                // 两侧都是文件夹的差异行只是容器，导航时跳过，直接落到子项。
+                if (node->status != EntryStatus::Same && !(leftDir && rightDir))
+                    nodes.append(node);
+            }
+            walk(index);
+        }
+    };
+    walk(QModelIndex());
+    return nodes;
+}
+
+void FolderComparePage::goToNextDifference(bool forward)
+{
+    const QList<const FolderNode *> nodes = visibleDifferenceNodes();
+    if (nodes.isEmpty()) {
+        QMessageBox::information(this, QStringLiteral("差异导航"),
+                                 QStringLiteral("当前显示范围内没有差异。"));
+        return;
+    }
+
+    const FolderNode *current = currentActiveNode();
+    int position = -1;
+    for (int i = 0; i < nodes.size(); ++i) {
+        if (nodes.at(i) == current) {
+            position = i;
+            break;
+        }
+    }
+
+    int target = 0;
+    if (position >= 0) {
+        const int step = forward ? 1 : -1;
+        target = (position + step + nodes.size()) % nodes.size();
+    } else {
+        target = forward ? 0 : nodes.size() - 1;
+    }
+    revealNode(relativePathForNode(nodes.at(target)));
+}
+
+void FolderComparePage::revealNode(const QString &path)
+{
+    if (path.isEmpty())
+        return;
+
+    m_syncingSelection = true;
+    for (int side = 0; side < 2; ++side) {
+        const bool leftSide = side == 0;
+        QTreeView *tree = leftSide ? m_leftTree : m_rightTree;
+        if (!tree)
+            continue;
+        const QModelIndex index = indexByPath(path, leftSide);
+        if (!index.isValid())
+            continue;
+        for (QModelIndex parent = index.parent(); parent.isValid(); parent = parent.parent())
+            tree->expand(parent);
+        tree->setCurrentIndex(index);
+        tree->selectionModel()->select(index, QItemSelectionModel::ClearAndSelect
+                                                 | QItemSelectionModel::Rows);
+        tree->scrollTo(index, QAbstractItemView::PositionAtCenter);
+    }
+    m_syncingSelection = false;
+    emit stateChanged();
 }
 
 void FolderComparePage::transferSelectionToFolder(bool moveSource)
