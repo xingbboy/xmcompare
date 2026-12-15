@@ -29,3 +29,7 @@ Thumbs.db
 *.user
 *.swp
 *~
+
+# 验证截图与打包产物
+verify/
+*.zip
