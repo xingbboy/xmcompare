@@ -688,6 +688,48 @@ QIcon buildIcon(IconKind kind)
         p.drawPolygon(funnel);
         break;
     }
+    case IconKind::CopySideLeft: {
+        drawArrowToward(p, QPointF(28.0, 16.0), QPointF(4.0, 16.0), kYellow.darker(135), 2.6, 6.0);
+        break;
+    }
+    case IconKind::CopyLineSide: {
+        drawArrowToward(p, QPointF(4.0, 16.0), QPointF(28.0, 16.0), QColor(0x90, 0xb4, 0xd8),
+                        2.0, 5.2);
+        break;
+    }
+    case IconKind::CopyLineSideLeft: {
+        drawArrowToward(p, QPointF(28.0, 16.0), QPointF(4.0, 16.0), QColor(0x90, 0xb4, 0xd8),
+                        2.0, 5.2);
+        break;
+    }
+    case IconKind::Scissors: {
+        p.setPen(QPen(QColor(0x78, 0x90, 0x9c), 1.8, Qt::SolidLine, Qt::RoundCap));
+        p.drawLine(QPointF(10.0, 6.0), QPointF(22.5, 20.0));
+        p.drawLine(QPointF(22.0, 6.0), QPointF(9.5, 20.0));
+        p.setBrush(Qt::NoBrush);
+        p.drawEllipse(QPointF(7.5, 25.0), 3.2, 3.2);
+        p.drawEllipse(QPointF(24.5, 25.0), 3.2, 3.2);
+        break;
+    }
+    case IconKind::Paste: {
+        p.setPen(QPen(kSteel.darker(120), 1.4));
+        p.setBrush(QColor(0xf7, 0xf2, 0xdf));
+        p.drawRoundedRect(QRectF(6.0, 5.0, 20.0, 24.0), 2.0, 2.0);
+        p.setPen(QPen(kSteel, 1.2));
+        p.setBrush(QColor(0xff, 0xff, 0xff));
+        p.drawRect(QRectF(10.0, 10.0, 12.0, 15.0));
+        p.setPen(QPen(QColor(0x90, 0xa4, 0xae), 1.0));
+        for (int i = 0; i < 3; ++i)
+            p.drawLine(QPointF(12.0, 14.0 + i * 3.5), QPointF(20.0, 14.0 + i * 3.5));
+        p.setPen(QPen(kSteel.darker(130), 1.2));
+        p.setBrush(QColor(0xf2, 0xf2, 0xf2));
+        p.drawRoundedRect(QRectF(11.0, 2.5, 10.0, 5.0), 1.0, 1.0);
+        break;
+    }
+    case IconKind::CopyPages: {
+        drawTwoPages(p, QRectF(6.0, 3.0, 18.0, 24.0));
+        break;
+    }
     case IconKind::FilterList: {
         // 列表 + 眼睛：表示“被过滤显示的条目”。
         drawPage(p, QRectF(3.0, 4.0, 20.0, 24.0), kSteel, false);

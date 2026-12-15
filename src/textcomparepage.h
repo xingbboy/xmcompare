@@ -13,6 +13,7 @@ class QActionGroup;
 class QCheckBox;
 class QLabel;
 class QLineEdit;
+class QMenu;
 class QTimer;
 class QToolBar;
 class QSplitter;
@@ -71,13 +72,44 @@ private:
         All,
         Differences,
         Same,
-        Conflicts
+        Conflicts,
+        Isolated
     };
 
     void buildUi();
     void createToolbar();
+    void createContextActions();
     QWidget *createPane(bool leftSide);
     QWidget *createStatusBar();
+
+    // —— 文本比较右键菜单 ——
+    void showEditorContextMenu(bool leftSide, const QPoint &globalPos);
+    void populateContextMenu(QMenu *menu);
+    void updateContextActions();
+    int activeLineNumber() const;
+    int sectionIndexAtLine(int lineNumber) const;
+    int activeSection() const;
+    bool activeHasSelection() const;
+    void ensureEditing();
+    void replaceActiveRange(const QString &text, bool sectionRangeOnly);
+    void copyRowsToOtherSide(bool lineOnly);
+    void showAlignDialog();
+    void showReplaceDialog();
+    void compareSelectionWithClipboard();
+    void indentActiveLines(bool increase);
+    void selectSectionContent();
+    void toggleIgnoredSection();
+    bool sectionIgnored(int index) const;
+    QString sectionKey(const DiffSection &section) const;
+    void applyIgnoreState();
+    QVector<int> navigableSectionIndexes() const;
+    void openFileFromMenu();
+    void openClipboardAsFile();
+    void openActiveWithSystemProgram();
+    void saveActiveSideAs();
+    void revealActiveInExplorer();
+    void copyActivePathToClipboard();
+    void replaceSideText(bool leftSide, const QString &text);
 
     void loadFiles(bool initialLoad);
     void recomputeDiff();
@@ -182,6 +214,31 @@ private:
     QAction *m_toggleBookmarkAction = nullptr;
     QAction *m_nextBookmarkAction = nullptr;
     QAction *m_prevBookmarkAction = nullptr;
+    // 右键菜单动作（持久存在，同时承担页面内快捷键）。
+    QAction *m_ctxAlignAction = nullptr;
+    QAction *m_ctxIsolateAction = nullptr;
+    QAction *m_ctxReplaceAction = nullptr;
+    QAction *m_ctxCopySideAction = nullptr;
+    QAction *m_ctxCopyLineAction = nullptr;
+    QAction *m_ctxIndentAction = nullptr;
+    QAction *m_ctxUnindentAction = nullptr;
+    QAction *m_ctxCutAction = nullptr;
+    QAction *m_ctxCopyAction = nullptr;
+    QAction *m_ctxPasteAction = nullptr;
+    QAction *m_ctxDeleteAction = nullptr;
+    QAction *m_ctxSelectAction = nullptr;
+    QAction *m_ctxCompareClipboardAction = nullptr;
+    QAction *m_ctxFullEditAction = nullptr;
+    QAction *m_ctxIgnoredAction = nullptr;
+    QAction *m_ctxOpenFileAction = nullptr;
+    QAction *m_ctxOpenClipboardAction = nullptr;
+    QAction *m_ctxOpenWithAction = nullptr;
+    QAction *m_ctxSaveAction = nullptr;
+    QAction *m_ctxSaveAsAction = nullptr;
+    QAction *m_ctxExplorerAction = nullptr;
+    QMenu *m_ctxOpenWithMenu = nullptr;
+    QMenu *m_ctxExplorerMenu = nullptr;
+    QMenu *m_contextMenu = nullptr;
     QActionGroup *m_leftEncodingGroup = nullptr;
     QActionGroup *m_rightEncodingGroup = nullptr;
 
@@ -199,6 +256,7 @@ private:
     QLabel *m_insertedLabel = nullptr;
     QLabel *m_deletedLabel = nullptr;
     QLabel *m_minorLabel = nullptr;
+    QLabel *m_ignoredLabel = nullptr;
     QLabel *m_eolLabel = nullptr;
     QLabel *m_positionLabel = nullptr;
     QLabel *m_loadTimeLabel = nullptr;
@@ -241,6 +299,8 @@ private:
     QHash<int, int> m_foldMarkerRow;      // 折叠占位行 -> 起始差异行
     QHash<int, int> m_foldMarkerCount;    // 折叠占位行 -> 折叠行数
     QSet<int> m_bookmarkLines;
+    QSet<QString> m_ignoredSectionKeys;
+    QSet<int> m_ignoredRowIndexes;
 
     SyntaxHighlighter *m_leftHighlighter = nullptr;
     SyntaxHighlighter *m_rightHighlighter = nullptr;

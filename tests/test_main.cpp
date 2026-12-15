@@ -339,12 +339,75 @@ void testContentCompareModes(const QString &tempDir)
               && found);
 }
 
+void testAlignModes()
+{
+    TextCompareEngine engine;
+    TextFileData left;
+    TextFileData right;
+    left.ok = true;
+    right.ok = true;
+    // 中间片段左右顺序相反：自动对齐能找回一行，逐行对齐按行号一一配对。
+    left.text = QStringLiteral("head\na1\nb2\ntail\n");
+    right.text = QStringLiteral("head\nb2\na1\ntail\n");
+
+    TextCompareOptions autoOptions;
+    const DiffResult autoDiff = engine.compare(left, right, autoOptions);
+    check(QStringLiteral("对齐：自动模式找回相同行"),
+          autoDiff.changedLines + autoDiff.insertedLines + autoDiff.deletedLines == 2
+              && autoDiff.equalLines == 3,
+          QStringLiteral("changed=%1 inserted=%2 deleted=%3 equal=%4")
+              .arg(autoDiff.changedLines)
+              .arg(autoDiff.insertedLines)
+              .arg(autoDiff.deletedLines)
+              .arg(autoDiff.equalLines));
+
+    TextCompareOptions byLineOptions;
+    byLineOptions.align = LineAlignMode::ByLine;
+    const DiffResult byLineDiff = engine.compare(left, right, byLineOptions);
+    check(QStringLiteral("对齐：逐行模式按行号配对"),
+          byLineDiff.changedLines == 2 && byLineDiff.insertedLines == 0
+              && byLineDiff.deletedLines == 0,
+          QStringLiteral("%1/%2/%3")
+              .arg(byLineDiff.changedLines)
+              .arg(byLineDiff.insertedLines)
+              .arg(byLineDiff.deletedLines));
+
+    // 不对齐模式：连续替换块不再配对成“修改行”。
+    TextFileData replaceLeft;
+    TextFileData replaceRight;
+    replaceLeft.ok = true;
+    replaceRight.ok = true;
+    replaceLeft.text = QStringLiteral("head\na1\nb2\nc3\ntail\n");
+    replaceRight.text = QStringLiteral("head\nX1\nY2\nZ3\ntail\n");
+
+    TextCompareOptions noPairOptions;
+    noPairOptions.align = LineAlignMode::NoPair;
+    const DiffResult noPairDiff = engine.compare(replaceLeft, replaceRight, noPairOptions);
+    check(QStringLiteral("对齐：不对齐模式只产生删除与插入"),
+          noPairDiff.changedLines == 0 && noPairDiff.deletedLines == 3
+              && noPairDiff.insertedLines == 3,
+          QStringLiteral("%1/%2/%3")
+              .arg(noPairDiff.changedLines)
+              .arg(noPairDiff.deletedLines)
+              .arg(noPairDiff.insertedLines));
+
+    const DiffResult replaceAuto = engine.compare(replaceLeft, replaceRight, autoOptions);
+    check(QStringLiteral("对齐：自动模式把连续替换块配对成修改行"),
+          replaceAuto.changedLines == 3 && replaceAuto.deletedLines == 0
+              && replaceAuto.insertedLines == 0,
+          QStringLiteral("%1/%2/%3")
+              .arg(replaceAuto.changedLines)
+              .arg(replaceAuto.deletedLines)
+              .arg(replaceAuto.insertedLines));
+}
+
 void runUnitTests(const QString &tempDir)
 {
     std::printf("=== XmCompare 单元测试 ===\n");
     testPathNormalization();
     testFilterRules();
     testDiffSections();
+    testAlignModes();
     testSessionStore(tempDir);
     testEolAndEncoding();
     testContentCompareModes(tempDir);

@@ -63,7 +63,13 @@ enum class IconKind {
     NewFolder,
     Remove,
     Funnel,
-    FilterList
+    FilterList,
+    CopySideLeft,
+    CopyLineSide,
+    CopyLineSideLeft,
+    Scissors,
+    Paste,
+    CopyPages
 };
 
 QIcon makeIcon(IconKind kind);

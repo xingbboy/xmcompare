@@ -6,10 +6,18 @@
 #include <QStringList>
 #include <QVector>
 
+// 差异区段内左右行的配对方式；默认按内容匹配（自动）。
+enum class LineAlignMode {
+    Auto,   // 按内容自动匹配，尽量找出真正相等的行
+    ByLine, // 逐行对齐：从首个差异起按行号一一配对
+    NoPair  // 不对齐：左右独有行不配对（只产生删除/插入）
+};
+
 struct TextCompareOptions {
     bool ignoreCase = false;
     bool ignoreWhitespace = false;
     bool showMinor = true;
+    LineAlignMode align = LineAlignMode::Auto;
 };
 
 struct TextFileData {

@@ -1,0 +1,1126 @@
+{
+    "editing": {
+        "captured": true,
+        "items": [
+            {
+                "bold": false,
+                "checkable": false,
+                "checked": false,
+                "enabled": true,
+                "icon": false,
+                "plain": "对齐方式",
+                "shortcut": "F7",
+                "submenu": false,
+                "text": "对齐方式(&W)...",
+                "type": "action"
+            },
+            {
+                "bold": false,
+                "checkable": true,
+                "checked": false,
+                "enabled": true,
+                "icon": false,
+                "plain": "隔离",
+                "shortcut": "",
+                "submenu": false,
+                "text": "隔离(&S)",
+                "type": "action"
+            },
+            {
+                "type": "separator"
+            },
+            {
+                "bold": false,
+                "checkable": false,
+                "checked": false,
+                "enabled": true,
+                "icon": false,
+                "plain": "替换内容",
+                "shortcut": "",
+                "submenu": false,
+                "text": "替换内容(&M)...",
+                "type": "action"
+            },
+            {
+                "type": "separator"
+            },
+            {
+                "bold": false,
+                "checkable": false,
+                "checked": false,
+                "enabled": true,
+                "icon": true,
+                "plain": "复制到右边",
+                "shortcut": "Ctrl+R",
+                "submenu": false,
+                "text": "复制到右边(&Y)",
+                "type": "action"
+            },
+            {
+                "bold": false,
+                "checkable": false,
+                "checked": false,
+                "enabled": true,
+                "icon": true,
+                "plain": "复制行到右边",
+                "shortcut": "Ctrl+Shift+R",
+                "submenu": false,
+                "text": "复制行到右边(&Y)",
+                "type": "action"
+            },
+            {
+                "bold": false,
+                "checkable": false,
+                "checked": false,
+                "enabled": true,
+                "icon": false,
+                "plain": "增加缩进",
+                "shortcut": "Ctrl+Shift+I",
+                "submenu": false,
+                "text": "增加缩进(&N)",
+                "type": "action"
+            },
+            {
+                "bold": false,
+                "checkable": false,
+                "checked": false,
+                "enabled": true,
+                "icon": false,
+                "plain": "减少缩进",
+                "shortcut": "Ctrl+Shift+U",
+                "submenu": false,
+                "text": "减少缩进(&E)",
+                "type": "action"
+            },
+            {
+                "type": "separator"
+            },
+            {
+                "bold": false,
+                "checkable": false,
+                "checked": false,
+                "enabled": false,
+                "icon": true,
+                "plain": "剪切",
+                "shortcut": "Ctrl+X",
+                "submenu": false,
+                "text": "剪切(&T)",
+                "type": "action"
+            },
+            {
+                "bold": false,
+                "checkable": false,
+                "checked": false,
+                "enabled": false,
+                "icon": true,
+                "plain": "复制",
+                "shortcut": "Ctrl+C",
+                "submenu": false,
+                "text": "复制(&C)",
+                "type": "action"
+            },
+            {
+                "bold": false,
+                "checkable": false,
+                "checked": false,
+                "enabled": true,
+                "icon": true,
+                "plain": "粘贴",
+                "shortcut": "Ctrl+V",
+                "submenu": false,
+                "text": "粘贴(&P)",
+                "type": "action"
+            },
+            {
+                "bold": false,
+                "checkable": false,
+                "checked": false,
+                "enabled": false,
+                "icon": true,
+                "plain": "删除",
+                "shortcut": "",
+                "submenu": false,
+                "text": "删除(&D)",
+                "type": "action"
+            },
+            {
+                "type": "separator"
+            },
+            {
+                "bold": false,
+                "checkable": false,
+                "checked": false,
+                "enabled": true,
+                "icon": false,
+                "plain": "选择选择内容",
+                "shortcut": "Ctrl+D",
+                "submenu": false,
+                "text": "选择选择内容(&O)",
+                "type": "action"
+            },
+            {
+                "bold": false,
+                "checkable": false,
+                "checked": false,
+                "enabled": false,
+                "icon": false,
+                "plain": "把选择内容和剪贴板比较",
+                "shortcut": "",
+                "submenu": false,
+                "text": "把选择内容和剪贴板比较(&L)",
+                "type": "action"
+            },
+            {
+                "type": "separator"
+            },
+            {
+                "bold": false,
+                "checkable": true,
+                "checked": true,
+                "enabled": true,
+                "icon": true,
+                "plain": "完整编辑",
+                "shortcut": "F2",
+                "submenu": false,
+                "text": "完整编辑(&F)",
+                "type": "action"
+            },
+            {
+                "bold": false,
+                "checkable": true,
+                "checked": false,
+                "enabled": true,
+                "icon": false,
+                "plain": "已忽略",
+                "shortcut": "",
+                "submenu": false,
+                "text": "已忽略(&G)",
+                "type": "action"
+            },
+            {
+                "type": "separator"
+            },
+            {
+                "bold": false,
+                "checkable": false,
+                "checked": false,
+                "enabled": true,
+                "icon": true,
+                "plain": "打开文件",
+                "shortcut": "Ctrl+O",
+                "submenu": false,
+                "text": "打开文件(&O)...",
+                "type": "action"
+            },
+            {
+                "bold": false,
+                "checkable": false,
+                "checked": false,
+                "enabled": true,
+                "icon": false,
+                "plain": "打开剪贴板",
+                "shortcut": "Ctrl+Shift+V",
+                "submenu": false,
+                "text": "打开剪贴板(&C)...",
+                "type": "action"
+            },
+            {
+                "bold": false,
+                "checkable": false,
+                "checked": false,
+                "enabled": true,
+                "icon": false,
+                "plain": "打开方式",
+                "shortcut": "",
+                "submenu": true,
+                "text": "打开方式(&W)",
+                "type": "action"
+            },
+            {
+                "type": "separator"
+            },
+            {
+                "bold": false,
+                "checkable": false,
+                "checked": false,
+                "enabled": false,
+                "icon": true,
+                "plain": "保存文件",
+                "shortcut": "Ctrl+S",
+                "submenu": false,
+                "text": "保存文件(&S)",
+                "type": "action"
+            },
+            {
+                "bold": false,
+                "checkable": false,
+                "checked": false,
+                "enabled": true,
+                "icon": false,
+                "plain": "保存文件为",
+                "shortcut": "F12",
+                "submenu": false,
+                "text": "保存文件为(&A)...",
+                "type": "action"
+            },
+            {
+                "bold": false,
+                "checkable": false,
+                "checked": false,
+                "enabled": true,
+                "icon": false,
+                "plain": "资源管理器",
+                "shortcut": "",
+                "submenu": true,
+                "text": "资源管理器(&X)",
+                "type": "action"
+            }
+        ],
+        "scenario": "editing",
+        "size_h": 539,
+        "size_w": 284
+    },
+    "noSection": {
+        "captured": true,
+        "items": [
+            {
+                "bold": false,
+                "checkable": false,
+                "checked": false,
+                "enabled": true,
+                "icon": false,
+                "plain": "对齐方式",
+                "shortcut": "F7",
+                "submenu": false,
+                "text": "对齐方式(&W)...",
+                "type": "action"
+            },
+            {
+                "bold": false,
+                "checkable": true,
+                "checked": false,
+                "enabled": false,
+                "icon": false,
+                "plain": "隔离",
+                "shortcut": "",
+                "submenu": false,
+                "text": "隔离(&S)",
+                "type": "action"
+            },
+            {
+                "type": "separator"
+            },
+            {
+                "bold": false,
+                "checkable": false,
+                "checked": false,
+                "enabled": false,
+                "icon": false,
+                "plain": "替换内容",
+                "shortcut": "",
+                "submenu": false,
+                "text": "替换内容(&M)...",
+                "type": "action"
+            },
+            {
+                "type": "separator"
+            },
+            {
+                "bold": false,
+                "checkable": false,
+                "checked": false,
+                "enabled": false,
+                "icon": true,
+                "plain": "复制到右边",
+                "shortcut": "Ctrl+R",
+                "submenu": false,
+                "text": "复制到右边(&Y)",
+                "type": "action"
+            },
+            {
+                "bold": false,
+                "checkable": false,
+                "checked": false,
+                "enabled": false,
+                "icon": true,
+                "plain": "复制行到右边",
+                "shortcut": "Ctrl+Shift+R",
+                "submenu": false,
+                "text": "复制行到右边(&Y)",
+                "type": "action"
+            },
+            {
+                "bold": false,
+                "checkable": false,
+                "checked": false,
+                "enabled": true,
+                "icon": false,
+                "plain": "增加缩进",
+                "shortcut": "Ctrl+Shift+I",
+                "submenu": false,
+                "text": "增加缩进(&N)",
+                "type": "action"
+            },
+            {
+                "bold": false,
+                "checkable": false,
+                "checked": false,
+                "enabled": true,
+                "icon": false,
+                "plain": "减少缩进",
+                "shortcut": "Ctrl+Shift+U",
+                "submenu": false,
+                "text": "减少缩进(&E)",
+                "type": "action"
+            },
+            {
+                "type": "separator"
+            },
+            {
+                "bold": false,
+                "checkable": false,
+                "checked": false,
+                "enabled": false,
+                "icon": true,
+                "plain": "剪切",
+                "shortcut": "Ctrl+X",
+                "submenu": false,
+                "text": "剪切(&T)",
+                "type": "action"
+            },
+            {
+                "bold": false,
+                "checkable": false,
+                "checked": false,
+                "enabled": false,
+                "icon": true,
+                "plain": "复制",
+                "shortcut": "Ctrl+C",
+                "submenu": false,
+                "text": "复制(&C)",
+                "type": "action"
+            },
+            {
+                "bold": false,
+                "checkable": false,
+                "checked": false,
+                "enabled": false,
+                "icon": true,
+                "plain": "粘贴",
+                "shortcut": "Ctrl+V",
+                "submenu": false,
+                "text": "粘贴(&P)",
+                "type": "action"
+            },
+            {
+                "bold": false,
+                "checkable": false,
+                "checked": false,
+                "enabled": false,
+                "icon": true,
+                "plain": "删除",
+                "shortcut": "",
+                "submenu": false,
+                "text": "删除(&D)",
+                "type": "action"
+            },
+            {
+                "type": "separator"
+            },
+            {
+                "bold": false,
+                "checkable": false,
+                "checked": false,
+                "enabled": false,
+                "icon": false,
+                "plain": "选择选择内容",
+                "shortcut": "Ctrl+D",
+                "submenu": false,
+                "text": "选择选择内容(&O)",
+                "type": "action"
+            },
+            {
+                "bold": false,
+                "checkable": false,
+                "checked": false,
+                "enabled": false,
+                "icon": false,
+                "plain": "把选择内容和剪贴板比较",
+                "shortcut": "",
+                "submenu": false,
+                "text": "把选择内容和剪贴板比较(&L)",
+                "type": "action"
+            },
+            {
+                "type": "separator"
+            },
+            {
+                "bold": false,
+                "checkable": true,
+                "checked": false,
+                "enabled": true,
+                "icon": true,
+                "plain": "完整编辑",
+                "shortcut": "F2",
+                "submenu": false,
+                "text": "完整编辑(&F)",
+                "type": "action"
+            },
+            {
+                "bold": false,
+                "checkable": true,
+                "checked": false,
+                "enabled": false,
+                "icon": false,
+                "plain": "已忽略",
+                "shortcut": "",
+                "submenu": false,
+                "text": "已忽略(&G)",
+                "type": "action"
+            },
+            {
+                "type": "separator"
+            },
+            {
+                "bold": false,
+                "checkable": false,
+                "checked": false,
+                "enabled": true,
+                "icon": true,
+                "plain": "打开文件",
+                "shortcut": "Ctrl+O",
+                "submenu": false,
+                "text": "打开文件(&O)...",
+                "type": "action"
+            },
+            {
+                "bold": false,
+                "checkable": false,
+                "checked": false,
+                "enabled": true,
+                "icon": false,
+                "plain": "打开剪贴板",
+                "shortcut": "Ctrl+Shift+V",
+                "submenu": false,
+                "text": "打开剪贴板(&C)...",
+                "type": "action"
+            },
+            {
+                "bold": false,
+                "checkable": false,
+                "checked": false,
+                "enabled": true,
+                "icon": false,
+                "plain": "打开方式",
+                "shortcut": "",
+                "submenu": true,
+                "text": "打开方式(&W)",
+                "type": "action"
+            },
+            {
+                "type": "separator"
+            },
+            {
+                "bold": false,
+                "checkable": false,
+                "checked": false,
+                "enabled": false,
+                "icon": true,
+                "plain": "保存文件",
+                "shortcut": "Ctrl+S",
+                "submenu": false,
+                "text": "保存文件(&S)",
+                "type": "action"
+            },
+            {
+                "bold": false,
+                "checkable": false,
+                "checked": false,
+                "enabled": true,
+                "icon": false,
+                "plain": "保存文件为",
+                "shortcut": "F12",
+                "submenu": false,
+                "text": "保存文件为(&A)...",
+                "type": "action"
+            },
+            {
+                "bold": false,
+                "checkable": false,
+                "checked": false,
+                "enabled": true,
+                "icon": false,
+                "plain": "资源管理器",
+                "shortcut": "",
+                "submenu": true,
+                "text": "资源管理器(&X)",
+                "type": "action"
+            }
+        ],
+        "scenario": "no-section",
+        "size_h": 539,
+        "size_w": 284
+    },
+    "readonly": {
+        "captured": true,
+        "items": [
+            {
+                "bold": false,
+                "checkable": false,
+                "checked": false,
+                "enabled": true,
+                "icon": false,
+                "plain": "对齐方式",
+                "shortcut": "F7",
+                "submenu": false,
+                "text": "对齐方式(&W)...",
+                "type": "action"
+            },
+            {
+                "bold": false,
+                "checkable": true,
+                "checked": false,
+                "enabled": true,
+                "icon": false,
+                "plain": "隔离",
+                "shortcut": "",
+                "submenu": false,
+                "text": "隔离(&S)",
+                "type": "action"
+            },
+            {
+                "type": "separator"
+            },
+            {
+                "bold": false,
+                "checkable": false,
+                "checked": false,
+                "enabled": false,
+                "icon": false,
+                "plain": "替换内容",
+                "shortcut": "",
+                "submenu": false,
+                "text": "替换内容(&M)...",
+                "type": "action"
+            },
+            {
+                "type": "separator"
+            },
+            {
+                "bold": false,
+                "checkable": false,
+                "checked": false,
+                "enabled": false,
+                "icon": true,
+                "plain": "复制到右边",
+                "shortcut": "Ctrl+R",
+                "submenu": false,
+                "text": "复制到右边(&Y)",
+                "type": "action"
+            },
+            {
+                "bold": false,
+                "checkable": false,
+                "checked": false,
+                "enabled": false,
+                "icon": true,
+                "plain": "复制行到右边",
+                "shortcut": "Ctrl+Shift+R",
+                "submenu": false,
+                "text": "复制行到右边(&Y)",
+                "type": "action"
+            },
+            {
+                "bold": false,
+                "checkable": false,
+                "checked": false,
+                "enabled": false,
+                "icon": false,
+                "plain": "增加缩进",
+                "shortcut": "Ctrl+Shift+I",
+                "submenu": false,
+                "text": "增加缩进(&N)",
+                "type": "action"
+            },
+            {
+                "bold": false,
+                "checkable": false,
+                "checked": false,
+                "enabled": false,
+                "icon": false,
+                "plain": "减少缩进",
+                "shortcut": "Ctrl+Shift+U",
+                "submenu": false,
+                "text": "减少缩进(&E)",
+                "type": "action"
+            },
+            {
+                "type": "separator"
+            },
+            {
+                "bold": false,
+                "checkable": false,
+                "checked": false,
+                "enabled": false,
+                "icon": true,
+                "plain": "剪切",
+                "shortcut": "Ctrl+X",
+                "submenu": false,
+                "text": "剪切(&T)",
+                "type": "action"
+            },
+            {
+                "bold": false,
+                "checkable": false,
+                "checked": false,
+                "enabled": false,
+                "icon": true,
+                "plain": "复制",
+                "shortcut": "Ctrl+C",
+                "submenu": false,
+                "text": "复制(&C)",
+                "type": "action"
+            },
+            {
+                "bold": false,
+                "checkable": false,
+                "checked": false,
+                "enabled": false,
+                "icon": true,
+                "plain": "粘贴",
+                "shortcut": "Ctrl+V",
+                "submenu": false,
+                "text": "粘贴(&P)",
+                "type": "action"
+            },
+            {
+                "bold": false,
+                "checkable": false,
+                "checked": false,
+                "enabled": false,
+                "icon": true,
+                "plain": "删除",
+                "shortcut": "",
+                "submenu": false,
+                "text": "删除(&D)",
+                "type": "action"
+            },
+            {
+                "type": "separator"
+            },
+            {
+                "bold": false,
+                "checkable": false,
+                "checked": false,
+                "enabled": true,
+                "icon": false,
+                "plain": "选择选择内容",
+                "shortcut": "Ctrl+D",
+                "submenu": false,
+                "text": "选择选择内容(&O)",
+                "type": "action"
+            },
+            {
+                "bold": false,
+                "checkable": false,
+                "checked": false,
+                "enabled": false,
+                "icon": false,
+                "plain": "把选择内容和剪贴板比较",
+                "shortcut": "",
+                "submenu": false,
+                "text": "把选择内容和剪贴板比较(&L)",
+                "type": "action"
+            },
+            {
+                "type": "separator"
+            },
+            {
+                "bold": false,
+                "checkable": true,
+                "checked": false,
+                "enabled": false,
+                "icon": true,
+                "plain": "完整编辑",
+                "shortcut": "F2",
+                "submenu": false,
+                "text": "完整编辑(&F)",
+                "type": "action"
+            },
+            {
+                "bold": false,
+                "checkable": true,
+                "checked": false,
+                "enabled": true,
+                "icon": false,
+                "plain": "已忽略",
+                "shortcut": "",
+                "submenu": false,
+                "text": "已忽略(&G)",
+                "type": "action"
+            },
+            {
+                "type": "separator"
+            },
+            {
+                "bold": false,
+                "checkable": false,
+                "checked": false,
+                "enabled": true,
+                "icon": true,
+                "plain": "打开文件",
+                "shortcut": "Ctrl+O",
+                "submenu": false,
+                "text": "打开文件(&O)...",
+                "type": "action"
+            },
+            {
+                "bold": false,
+                "checkable": false,
+                "checked": false,
+                "enabled": true,
+                "icon": false,
+                "plain": "打开剪贴板",
+                "shortcut": "Ctrl+Shift+V",
+                "submenu": false,
+                "text": "打开剪贴板(&C)...",
+                "type": "action"
+            },
+            {
+                "bold": false,
+                "checkable": false,
+                "checked": false,
+                "enabled": true,
+                "icon": false,
+                "plain": "打开方式",
+                "shortcut": "",
+                "submenu": true,
+                "text": "打开方式(&W)",
+                "type": "action"
+            },
+            {
+                "type": "separator"
+            },
+            {
+                "bold": false,
+                "checkable": false,
+                "checked": false,
+                "enabled": false,
+                "icon": true,
+                "plain": "保存文件",
+                "shortcut": "Ctrl+S",
+                "submenu": false,
+                "text": "保存文件(&S)",
+                "type": "action"
+            },
+            {
+                "bold": false,
+                "checkable": false,
+                "checked": false,
+                "enabled": true,
+                "icon": false,
+                "plain": "保存文件为",
+                "shortcut": "F12",
+                "submenu": false,
+                "text": "保存文件为(&A)...",
+                "type": "action"
+            },
+            {
+                "bold": false,
+                "checkable": false,
+                "checked": false,
+                "enabled": true,
+                "icon": false,
+                "plain": "资源管理器",
+                "shortcut": "",
+                "submenu": true,
+                "text": "资源管理器(&X)",
+                "type": "action"
+            }
+        ],
+        "scenario": "readonly",
+        "size_h": 539,
+        "size_w": 284
+    },
+    "selection": {
+        "captured": true,
+        "items": [
+            {
+                "bold": false,
+                "checkable": false,
+                "checked": false,
+                "enabled": true,
+                "icon": false,
+                "plain": "对齐方式",
+                "shortcut": "F7",
+                "submenu": false,
+                "text": "对齐方式(&W)...",
+                "type": "action"
+            },
+            {
+                "bold": false,
+                "checkable": true,
+                "checked": false,
+                "enabled": true,
+                "icon": false,
+                "plain": "隔离",
+                "shortcut": "",
+                "submenu": false,
+                "text": "隔离(&S)",
+                "type": "action"
+            },
+            {
+                "type": "separator"
+            },
+            {
+                "bold": false,
+                "checkable": false,
+                "checked": false,
+                "enabled": true,
+                "icon": false,
+                "plain": "替换内容",
+                "shortcut": "",
+                "submenu": false,
+                "text": "替换内容(&M)...",
+                "type": "action"
+            },
+            {
+                "type": "separator"
+            },
+            {
+                "bold": false,
+                "checkable": false,
+                "checked": false,
+                "enabled": true,
+                "icon": true,
+                "plain": "复制到右边",
+                "shortcut": "Ctrl+R",
+                "submenu": false,
+                "text": "复制到右边(&Y)",
+                "type": "action"
+            },
+            {
+                "bold": false,
+                "checkable": false,
+                "checked": false,
+                "enabled": true,
+                "icon": true,
+                "plain": "复制行到右边",
+                "shortcut": "Ctrl+Shift+R",
+                "submenu": false,
+                "text": "复制行到右边(&Y)",
+                "type": "action"
+            },
+            {
+                "bold": false,
+                "checkable": false,
+                "checked": false,
+                "enabled": true,
+                "icon": false,
+                "plain": "增加缩进",
+                "shortcut": "Ctrl+Shift+I",
+                "submenu": false,
+                "text": "增加缩进(&N)",
+                "type": "action"
+            },
+            {
+                "bold": false,
+                "checkable": false,
+                "checked": false,
+                "enabled": true,
+                "icon": false,
+                "plain": "减少缩进",
+                "shortcut": "Ctrl+Shift+U",
+                "submenu": false,
+                "text": "减少缩进(&E)",
+                "type": "action"
+            },
+            {
+                "type": "separator"
+            },
+            {
+                "bold": false,
+                "checkable": false,
+                "checked": false,
+                "enabled": true,
+                "icon": true,
+                "plain": "剪切",
+                "shortcut": "Ctrl+X",
+                "submenu": false,
+                "text": "剪切(&T)",
+                "type": "action"
+            },
+            {
+                "bold": false,
+                "checkable": false,
+                "checked": false,
+                "enabled": true,
+                "icon": true,
+                "plain": "复制",
+                "shortcut": "Ctrl+C",
+                "submenu": false,
+                "text": "复制(&C)",
+                "type": "action"
+            },
+            {
+                "bold": false,
+                "checkable": false,
+                "checked": false,
+                "enabled": true,
+                "icon": true,
+                "plain": "粘贴",
+                "shortcut": "Ctrl+V",
+                "submenu": false,
+                "text": "粘贴(&P)",
+                "type": "action"
+            },
+            {
+                "bold": false,
+                "checkable": false,
+                "checked": false,
+                "enabled": true,
+                "icon": true,
+                "plain": "删除",
+                "shortcut": "",
+                "submenu": false,
+                "text": "删除(&D)",
+                "type": "action"
+            },
+            {
+                "type": "separator"
+            },
+            {
+                "bold": false,
+                "checkable": false,
+                "checked": false,
+                "enabled": true,
+                "icon": false,
+                "plain": "选择选择内容",
+                "shortcut": "Ctrl+D",
+                "submenu": false,
+                "text": "选择选择内容(&O)",
+                "type": "action"
+            },
+            {
+                "bold": false,
+                "checkable": false,
+                "checked": false,
+                "enabled": true,
+                "icon": false,
+                "plain": "把选择内容和剪贴板比较",
+                "shortcut": "",
+                "submenu": false,
+                "text": "把选择内容和剪贴板比较(&L)",
+                "type": "action"
+            },
+            {
+                "type": "separator"
+            },
+            {
+                "bold": false,
+                "checkable": true,
+                "checked": true,
+                "enabled": true,
+                "icon": true,
+                "plain": "完整编辑",
+                "shortcut": "F2",
+                "submenu": false,
+                "text": "完整编辑(&F)",
+                "type": "action"
+            },
+            {
+                "bold": false,
+                "checkable": true,
+                "checked": false,
+                "enabled": true,
+                "icon": false,
+                "plain": "已忽略",
+                "shortcut": "",
+                "submenu": false,
+                "text": "已忽略(&G)",
+                "type": "action"
+            },
+            {
+                "type": "separator"
+            },
+            {
+                "bold": false,
+                "checkable": false,
+                "checked": false,
+                "enabled": true,
+                "icon": true,
+                "plain": "打开文件",
+                "shortcut": "Ctrl+O",
+                "submenu": false,
+                "text": "打开文件(&O)...",
+                "type": "action"
+            },
+            {
+                "bold": false,
+                "checkable": false,
+                "checked": false,
+                "enabled": true,
+                "icon": false,
+                "plain": "打开剪贴板",
+                "shortcut": "Ctrl+Shift+V",
+                "submenu": false,
+                "text": "打开剪贴板(&C)...",
+                "type": "action"
+            },
+            {
+                "bold": false,
+                "checkable": false,
+                "checked": false,
+                "enabled": true,
+                "icon": false,
+                "plain": "打开方式",
+                "shortcut": "",
+                "submenu": true,
+                "text": "打开方式(&W)",
+                "type": "action"
+            },
+            {
+                "type": "separator"
+            },
+            {
+                "bold": false,
+                "checkable": false,
+                "checked": false,
+                "enabled": false,
+                "icon": true,
+                "plain": "保存文件",
+                "shortcut": "Ctrl+S",
+                "submenu": false,
+                "text": "保存文件(&S)",
+                "type": "action"
+            },
+            {
+                "bold": false,
+                "checkable": false,
+                "checked": false,
+                "enabled": true,
+                "icon": false,
+                "plain": "保存文件为",
+                "shortcut": "F12",
+                "submenu": false,
+                "text": "保存文件为(&A)...",
+                "type": "action"
+            },
+            {
+                "bold": false,
+                "checkable": false,
+                "checked": false,
+                "enabled": true,
+                "icon": false,
+                "plain": "资源管理器",
+                "shortcut": "",
+                "submenu": true,
+                "text": "资源管理器(&X)",
+                "type": "action"
+            }
+        ],
+        "scenario": "selection",
+        "size_h": 539,
+        "size_w": 284
+    }
+}

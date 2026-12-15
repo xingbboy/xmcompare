@@ -289,9 +289,10 @@ void computeInlineSpans(const QString &left, const QString &right, QVector<DiffS
     }
 }
 
-void appendChangeRun(QVector<DiffRow> *rows, const QVector<int> &deleted, const QVector<int> &inserted)
+void appendChangeRun(QVector<DiffRow> *rows, const QVector<int> &deleted,
+                     const QVector<int> &inserted, bool pairChanges)
 {
-    const int paired = qMin(deleted.size(), inserted.size());
+    const int paired = pairChanges ? qMin(deleted.size(), inserted.size()) : 0;
     for (int i = 0; i < paired; ++i) {
         DiffRow row;
         row.type = DiffRowType::Change;
@@ -595,9 +596,10 @@ DiffResult TextCompareEngine::compare(const TextFileData &left, const TextFileDa
 
     QVector<int> deleted;
     QVector<int> inserted;
+    const bool pairChanges = options.align != LineAlignMode::NoPair;
     auto flushRun = [&]() {
         if (!deleted.isEmpty() || !inserted.isEmpty()) {
-            appendChangeRun(&result.rows, deleted, inserted);
+            appendChangeRun(&result.rows, deleted, inserted, pairChanges);
             deleted.clear();
             inserted.clear();
         }
@@ -607,7 +609,14 @@ DiffResult TextCompareEngine::compare(const TextFileData &left, const TextFileDa
         const qint64 cells = static_cast<qint64>(leftMiddleCount + 1) * (rightMiddleCount + 1);
         constexpr qint64 maxCells = 8000000;
 
-        if (cells <= maxCells) {
+        if (options.align == LineAlignMode::ByLine) {
+            // 逐行对齐：跳过内容匹配，整个中间片段按行号配对。
+            for (int index = 0; index < leftMiddleCount; ++index)
+                deleted.append(prefix + index + 1);
+            for (int index = 0; index < rightMiddleCount; ++index)
+                inserted.append(prefix + index + 1);
+            flushRun();
+        } else if (cells <= maxCells) {
             const int cols = rightMiddleCount + 1;
             std::vector<int> dp(static_cast<size_t>(cells), 0);
             auto at = [cols](int i, int j) { return static_cast<size_t>(i) * cols + j; };
@@ -659,7 +668,7 @@ DiffResult TextCompareEngine::compare(const TextFileData &left, const TextFileDa
                 auto flushMiddle = [&]() {
                     if (deletedRun.isEmpty() && insertedRun.isEmpty())
                         return;
-                    appendChangeRun(&result.rows, deletedRun, insertedRun);
+                    appendChangeRun(&result.rows, deletedRun, insertedRun, pairChanges);
                     deletedRun.clear();
                     insertedRun.clear();
                 };
@@ -697,7 +706,7 @@ DiffResult TextCompareEngine::compare(const TextFileData &left, const TextFileDa
                 }
                 flushMiddle();
             } else {
-                const int paired = qMin(leftMiddleCount, rightMiddleCount);
+                const int paired = pairChanges ? qMin(leftMiddleCount, rightMiddleCount) : 0;
                 for (int index = 0; index < paired; ++index) {
                     DiffRow row;
                     row.type = DiffRowType::Change;
