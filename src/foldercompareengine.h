@@ -18,13 +18,25 @@ enum class SizeCompareMode {
     Tolerance
 };
 
+// 文件内容比较方式：CRC 校验 / 逐字节二进制 / 按解码后的文本比较。
+enum class ContentCompareMode {
+    Crc,
+    Binary,
+    Rules
+};
+
+// 内容比较方式的持久化键，会话与默认设置共用同一套取值。
+QString contentCompareModeKey(ContentCompareMode mode);
+ContentCompareMode contentCompareModeFromKey(const QString &key,
+                                             ContentCompareMode fallback = ContentCompareMode::Crc);
+
 struct FolderCompareOptions {
     bool compareTimestamps = true;
     int timestampToleranceSeconds = 2;
-    bool includeHidden = true;
+    bool includeHidden = false;
     bool includeSystem = false;
     bool compareContents = false;
-    bool ignoreEncoding = false;
+    ContentCompareMode contentMode = ContentCompareMode::Crc;
     SizeCompareMode sizeMode = SizeCompareMode::Compare;
     int sizeToleranceBytes = 0;
     bool recursive = true;
@@ -105,6 +117,10 @@ public:
     QVector<FolderScanIssue> issues() const { return m_issues; }
 
     static bool isCloudPlaceholderFile(const QString &path);
+    // 按指定方式判断两个文件内容是否相同；differAt 返回第一个不同字节的偏移（仅二进制比较有效，-1 表示未知）。
+    static bool filesEqual(const QString &leftPath, const QString &rightPath,
+                           ContentCompareMode mode, qint64 *differAt = nullptr,
+                           QString *error = nullptr);
     static bool nameMatchesAnyPattern(const QString &name, const QStringList &patterns);
     static bool typeMatchesFilter(const QString &name, const QStringList &extensions);
     static QString normalizedPattern(const QString &pattern);

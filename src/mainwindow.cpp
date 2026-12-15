@@ -871,10 +871,18 @@ int MainWindow::defaultTimestampTolerance() const
                   86400);
 }
 
-bool MainWindow::defaultFolderContentMode() const
+QString MainWindow::defaultFolderContentMode() const
 {
     QSettings settings;
-    return settings.value(QStringLiteral("defaults/folderContentMode"), false).toBool();
+    const QString value =
+        settings.value(QStringLiteral("defaults/folderContentMode"), QStringLiteral("quick"))
+            .toString();
+    if (value == QLatin1String("crc") || value == QLatin1String("binary")
+        || value == QLatin1String("rules") || value == QLatin1String("quick")) {
+        return value;
+    }
+    // 旧版本保存的是布尔值：true 代表逐字节比较。
+    return value == QLatin1String("true") ? QStringLiteral("binary") : QStringLiteral("quick");
 }
 
 QString MainWindow::defaultEncoding() const
@@ -905,9 +913,12 @@ void MainWindow::showOptionsDialog()
     auto *folderGroup = new QGroupBox(QStringLiteral("文件夹比较默认值"), &dialog);
     auto *folderForm = new QFormLayout(folderGroup);
     auto *contentCombo = new QComboBox(folderGroup);
-    contentCombo->addItem(QStringLiteral("快速比较（大小 + 时间戳）"), 0);
-    contentCombo->addItem(QStringLiteral("逐字节比较内容"), 1);
-    contentCombo->setCurrentIndex(defaultFolderContentMode() ? 1 : 0);
+    contentCombo->addItem(QStringLiteral("快速比较（大小 + 时间戳）"), QStringLiteral("quick"));
+    contentCombo->addItem(QStringLiteral("CRC 比较"), QStringLiteral("crc"));
+    contentCombo->addItem(QStringLiteral("二进制比较"), QStringLiteral("binary"));
+    contentCombo->addItem(QStringLiteral("基于规则的比较"), QStringLiteral("rules"));
+    const int contentIndex = contentCombo->findData(defaultFolderContentMode());
+    contentCombo->setCurrentIndex(contentIndex >= 0 ? contentIndex : 0);
     folderForm->addRow(QStringLiteral("默认比较方式"), contentCombo);
 
     auto *toleranceSpin = new QSpinBox(folderGroup);
@@ -954,7 +965,8 @@ void MainWindow::showOptionsDialog()
     if (dialog.exec() != QDialog::Accepted)
         return;
 
-    const bool compareContents = contentCombo->currentData().toInt() == 1;
+    const QString contentModeKey = contentCombo->currentData().toString();
+    const bool compareContents = contentModeKey != QLatin1String("quick");
     const QString encoding = encodingCombo->currentText() == QStringLiteral("自动")
         ? QString()
         : encodingCombo->currentText();
@@ -962,7 +974,7 @@ void MainWindow::showOptionsDialog()
 
     QSettings settings;
     settings.beginGroup(QStringLiteral("defaults"));
-    settings.setValue(QStringLiteral("folderContentMode"), compareContents);
+    settings.setValue(QStringLiteral("folderContentMode"), contentModeKey);
     settings.setValue(QStringLiteral("timestampToleranceSeconds"), toleranceSpin->value());
     settings.setValue(QStringLiteral("defaultEncoding"), encoding);
     settings.setValue(QStringLiteral("savePolicy"), savePolicy);
@@ -976,6 +988,8 @@ void MainWindow::showOptionsDialog()
         if (auto *folderPage = qobject_cast<FolderComparePage *>(widget)) {
             FolderCompareOptions options = folderPage->compareOptions();
             options.compareContents = compareContents;
+            if (compareContents)
+                options.contentMode = contentCompareModeFromKey(contentModeKey);
             options.timestampToleranceSeconds = toleranceSpin->value();
             folderPage->setCompareOptions(options);
         } else if (auto *textPage = qobject_cast<TextComparePage *>(widget)) {

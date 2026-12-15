@@ -25,6 +25,8 @@
 #include <QFileInfo>
 #include <QFont>
 #include <QFormLayout>
+#include <QFrame>
+#include <QGridLayout>
 #include <QGroupBox>
 #include <QGuiApplication>
 #include <QHBoxLayout>
@@ -44,6 +46,7 @@
 #include <QProcess>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QRadioButton>
 #include <QRegularExpression>
 #include <QScrollBar>
 #include <QSettings>
@@ -188,52 +191,157 @@ bool copyRecursively(const QString &source, const QString &target, QString *erro
     return true;
 }
 
-// 逐字节比较两个文件。返回 true 表示内容相同；返回 false 时：
-// error 非空说明读取失败，否则 differAt 指向第一个不同字节的偏移。
-bool compareFilesByteWise(const QString &leftPath, const QString &rightPath, qint64 *differAt,
-                          QString *error)
+// 「比较内容」对话框里「选择内容」两侧的统计。
+struct ContentStats {
+    int files = 0;
+    int dirs = 0;
+    qint64 bytes = 0;
+};
+
+void accumulateContentStats(const FolderNode *node, bool leftSide, ContentStats *stats)
 {
-    if (differAt)
-        *differAt = -1;
-    QFile leftFile(leftPath);
-    QFile rightFile(rightPath);
-    if (!leftFile.open(QIODevice::ReadOnly)) {
-        if (error)
-            *error = QStringLiteral("无法读取左侧文件：%1")
-                         .arg(QDir::toNativeSeparators(leftPath));
-        return false;
+    if (!node)
+        return;
+    const FolderEntry &entry = leftSide ? node->left : node->right;
+    if (!entry.exists)
+        return;
+    if (entry.isDir) {
+        ++stats->dirs;
+        for (const auto &child : node->children)
+            accumulateContentStats(child.get(), leftSide, stats);
+        return;
     }
-    if (!rightFile.open(QIODevice::ReadOnly)) {
-        if (error)
-            *error = QStringLiteral("无法读取右侧文件：%1")
-                         .arg(QDir::toNativeSeparators(rightPath));
-        return false;
+    ++stats->files;
+    stats->bytes += entry.size;
+}
+
+// 统计块里的数字与单位分开：数字右对齐、单位左对齐，与参考图一致。
+struct SizeText {
+    QString number;
+    QString unit;
+};
+
+SizeText sizeTextFor(qint64 bytes)
+{
+    if (bytes < 1024)
+        return {QString::number(bytes), QStringLiteral("字节")};
+    double value = bytes / 1024.0;
+    QString unit = QStringLiteral("KB");
+    if (value >= 1024.0) {
+        value /= 1024.0;
+        unit = QStringLiteral("MB");
+    }
+    if (value >= 1024.0) {
+        value /= 1024.0;
+        unit = QStringLiteral("GB");
+    }
+    const QString number = qAbs(value - qRound64(value)) < 0.05
+        ? QString::number(qRound64(value))
+        : QString::number(value, 'f', 1);
+    return {number, unit};
+}
+
+QString contentModeDisplayName(bool compareContents, ContentCompareMode mode)
+{
+    if (!compareContents)
+        return QStringLiteral("快速比较（大小 + 时间戳）");
+    switch (mode) {
+    case ContentCompareMode::Binary:
+        return QStringLiteral("二进制比较");
+    case ContentCompareMode::Rules:
+        return QStringLiteral("基于规则的比较");
+    case ContentCompareMode::Crc:
+    default:
+        return QStringLiteral("CRC 比较");
+    }
+}
+
+// 参考图中间的示意图：外框 + 顶部标题条 + 中央竖线与「=?」。
+class ContentsGraphic : public QWidget {
+public:
+    explicit ContentsGraphic(QWidget *parent = nullptr)
+        : QWidget(parent)
+    {
+        setObjectName(QStringLiteral("contentsGraphic"));
+        setFixedSize(149, 137);
     }
 
-    constexpr qint64 kChunk = 64 * 1024;
-    QByteArray leftBuffer;
-    QByteArray rightBuffer;
-    qint64 offset = 0;
-    while (true) {
-        leftBuffer = leftFile.read(kChunk);
-        rightBuffer = rightFile.read(kChunk);
-        const qint64 chunk = qMin(leftBuffer.size(), rightBuffer.size());
-        for (qint64 i = 0; i < chunk; ++i) {
-            if (leftBuffer.at(int(i)) != rightBuffer.at(int(i))) {
-                if (differAt)
-                    *differAt = offset + i;
-                return false;
-            }
-        }
-        offset += chunk;
-        if (leftBuffer.size() != rightBuffer.size()) {
-            if (differAt)
-                *differAt = offset;
-            return false;
-        }
-        if (leftBuffer.isEmpty())
-            return true;
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter painter(this);
+        painter.fillRect(rect(), palette().color(QPalette::Window));
+
+        const QRect frame = rect().adjusted(0, 0, -1, -1);
+        // 上半部分是两张文件面板（白底），底部留一条与参考图一致的窄边。
+        constexpr int kBodyBottom = 123;
+        painter.fillRect(QRect(frame.left() + 1, frame.top() + 1, frame.width() - 2,
+                               kBodyBottom - 1),
+                         QColor(Qt::white));
+        painter.setPen(QColor(0x20, 0x20, 0x20));
+        painter.drawRect(frame);
+
+        painter.fillRect(QRect(frame.left() + 1, frame.top() + 1, frame.width() - 2, 7),
+                         QColor(0x99, 0xb4, 0xd1));
+        painter.drawLine(frame.left() + 1, frame.top() + 8, frame.right() - 1, frame.top() + 8);
+        painter.drawLine(frame.left() + 1, frame.top() + kBodyBottom, frame.right() - 1,
+                         frame.top() + kBodyBottom);
+
+        const int centerX = frame.center().x();
+        painter.drawLine(centerX, frame.top() + 24, centerX, frame.top() + kBodyBottom);
+
+        QFont font = painter.font();
+        font.setPointSizeF(9.0);
+        painter.setFont(font);
+        const QRect textRect(centerX - 13, frame.center().y() - 8, 26, 16);
+        painter.fillRect(textRect, QColor(Qt::white));
+        painter.setPen(QColor(0x20, 0x20, 0x20));
+        painter.drawText(textRect, Qt::AlignCenter, QStringLiteral("=?"));
     }
+};
+
+QWidget *createStatsBlock(QWidget *parent, const ContentStats &stats, const QString &prefix)
+{
+    auto *block = new QWidget(parent);
+    block->setObjectName(prefix + QStringLiteral("StatsBlock"));
+    block->setFixedWidth(190);
+
+    auto *grid = new QGridLayout(block);
+    grid->setContentsMargins(12, 0, 0, 0);
+    grid->setHorizontalSpacing(8);
+    grid->setVerticalSpacing(10);
+
+    const auto addRow = [&](int row, const QString &number, const QString &unit) {
+        auto *numberLabel = new QLabel(number, block);
+        numberLabel->setObjectName(prefix + QStringLiteral("Number%1").arg(row));
+        numberLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        auto *unitLabel = new QLabel(unit, block);
+        unitLabel->setObjectName(prefix + QStringLiteral("Unit%1").arg(row));
+        unitLabel->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+        grid->addWidget(numberLabel, row, 0);
+        grid->addWidget(unitLabel, row, 1);
+    };
+    addRow(0, QString::number(stats.files), QStringLiteral("个文件"));
+    addRow(1, QString::number(stats.dirs), QStringLiteral("个文件夹"));
+    const SizeText size = sizeTextFor(stats.bytes);
+    addRow(2, size.number, size.unit);
+    grid->setColumnStretch(2, 1);
+    return block;
+}
+
+QWidget *createSeparator(QWidget *parent, bool inset)
+{
+    auto *line = new QWidget(parent);
+    line->setFixedHeight(1);
+    line->setStyleSheet(QStringLiteral("background: #9a9a9a;"));
+    if (!inset)
+        return line;
+    auto *wrapper = new QWidget(parent);
+    auto *layout = new QVBoxLayout(wrapper);
+    layout->setContentsMargins(13, 0, 13, 0);
+    layout->setSpacing(0);
+    layout->addWidget(line);
+    return wrapper;
 }
 
 QString describeFileAttributes(const QString &path)
@@ -338,8 +446,12 @@ FolderComparePage::FolderComparePage(const QString &leftPath, const QString &rig
 
     QSettings defaultSettings;
     defaultSettings.beginGroup(QStringLiteral("defaults"));
-    m_options.compareContents =
-        defaultSettings.value(QStringLiteral("folderContentMode"), false).toBool();
+    const QString defaultContentMode =
+        defaultSettings.value(QStringLiteral("folderContentMode"), QStringLiteral("quick"))
+            .toString();
+    m_options.compareContents = defaultContentMode != QLatin1String("quick");
+    if (m_options.compareContents)
+        m_options.contentMode = contentCompareModeFromKey(defaultContentMode);
     m_options.timestampToleranceSeconds =
         defaultSettings.value(QStringLiteral("timestampToleranceSeconds"), 2).toInt();
     defaultSettings.endGroup();
@@ -505,13 +617,28 @@ void FolderComparePage::createToolbar()
     auto *contentGroup = new QActionGroup(this);
     contentGroup->setExclusive(true);
     m_fastContentAction = contentMenu->addAction(QStringLiteral("快速比较（大小 + 时间戳）"));
-    m_byteContentAction = contentMenu->addAction(QStringLiteral("逐字节比较内容"));
-    for (QAction *action : {m_fastContentAction, m_byteContentAction}) {
+    m_crcContentAction = contentMenu->addAction(QStringLiteral("CRC 比较"));
+    m_binaryContentAction = contentMenu->addAction(QStringLiteral("二进制比较"));
+    m_rulesContentAction = contentMenu->addAction(QStringLiteral("基于规则的比较"));
+    for (QAction *action : {m_fastContentAction, m_crcContentAction, m_binaryContentAction,
+                            m_rulesContentAction}) {
         action->setCheckable(true);
         contentGroup->addAction(action);
     }
-    connect(m_fastContentAction, &QAction::triggered, this, [this]() { setContentMode(false); });
-    connect(m_byteContentAction, &QAction::triggered, this, [this]() { setContentMode(true); });
+    connect(m_fastContentAction, &QAction::triggered, this,
+            [this]() { setContentMode(false, ContentCompareMode::Crc); });
+    connect(m_crcContentAction, &QAction::triggered, this,
+            [this]() { setContentMode(true, ContentCompareMode::Crc); });
+    connect(m_binaryContentAction, &QAction::triggered, this,
+            [this]() { setContentMode(true, ContentCompareMode::Binary); });
+    connect(m_rulesContentAction, &QAction::triggered, this,
+            [this]() { setContentMode(true, ContentCompareMode::Rules); });
+    contentMenu->addSeparator();
+    // 该入口始终弹出对话框，避免「不再显示」把用户锁在外面。
+    m_compareContentsAction = contentMenu->addAction(makeIcon(IconKind::CompareContent),
+                                                     QStringLiteral("比较内容(C)..."));
+    connect(m_compareContentsAction, &QAction::triggered, this,
+            &FolderComparePage::showCompareContentsDialog);
     m_contentAction->setMenu(contentMenu);
 
     connect(m_rulesAction, &QAction::triggered, this, &FolderComparePage::showRulesDialog);
@@ -1000,7 +1127,6 @@ void FolderComparePage::completeScan(bool cancelled)
 {
     if (m_scanTimer)
         m_scanTimer->stop();
-
     if (cancelled) {
         m_engine.cancelScan();
         m_lastCancelled = true;
@@ -1022,6 +1148,11 @@ void FolderComparePage::completeScan(bool cancelled)
     }
     updateIssueActions();
     emit pathsChanged(m_leftPath, m_rightPath);
+
+    if (m_pendingResultDialog) {
+        m_pendingResultDialog = false;
+        QTimer::singleShot(0, this, &FolderComparePage::showContentCompareResults);
+    }
 }
 
 void FolderComparePage::updateScanProgress()
@@ -1644,24 +1775,35 @@ void FolderComparePage::setStatusFilter(StatusFilter filter)
 
 void FolderComparePage::updateContentActions()
 {
+    const bool content = m_options.compareContents;
     if (m_fastContentAction)
-        m_fastContentAction->setChecked(!m_options.compareContents);
-    if (m_byteContentAction)
-        m_byteContentAction->setChecked(m_options.compareContents);
+        m_fastContentAction->setChecked(!content);
+    if (m_crcContentAction)
+        m_crcContentAction->setChecked(content && m_options.contentMode == ContentCompareMode::Crc);
+    if (m_binaryContentAction) {
+        m_binaryContentAction->setChecked(content
+                                         && m_options.contentMode == ContentCompareMode::Binary);
+    }
+    if (m_rulesContentAction) {
+        m_rulesContentAction->setChecked(content
+                                        && m_options.contentMode == ContentCompareMode::Rules);
+    }
     if (m_contentAction) {
-        m_contentAction->setToolTip(m_options.compareContents
-                                        ? QStringLiteral("当前：逐字节比较内容")
-                                        : QStringLiteral("当前：按大小与时间戳快速比较"));
+        m_contentAction->setToolTip(QStringLiteral("当前：%1")
+                                        .arg(contentModeDisplayName(content, m_options.contentMode)));
     }
 }
 
-void FolderComparePage::setContentMode(bool compareContents)
+void FolderComparePage::setContentMode(bool compareContents, ContentCompareMode mode)
 {
-    if (m_options.compareContents == compareContents) {
+    if (m_options.compareContents == compareContents
+        && (!compareContents || m_options.contentMode == mode)) {
         updateContentActions();
         return;
     }
     m_options.compareContents = compareContents;
+    if (compareContents)
+        m_options.contentMode = mode;
     updateContentActions();
     runCompare(false);
 }
@@ -1917,7 +2059,7 @@ QJsonObject FolderComparePage::sessionOptions() const
     options.insert(QStringLiteral("includeHidden"), m_options.includeHidden);
     options.insert(QStringLiteral("includeSystem"), m_options.includeSystem);
     options.insert(QStringLiteral("compareContents"), m_options.compareContents);
-    options.insert(QStringLiteral("ignoreEncoding"), m_options.ignoreEncoding);
+    options.insert(QStringLiteral("contentMode"), contentCompareModeKey(m_options.contentMode));
     options.insert(QStringLiteral("sizeMode"), sizeModeKey(m_options.sizeMode));
     options.insert(QStringLiteral("sizeToleranceBytes"), m_options.sizeToleranceBytes);
     options.insert(QStringLiteral("recursive"), m_options.recursive);
@@ -1984,8 +2126,8 @@ void FolderComparePage::applySessionOptions(const QJsonObject &options)
         options.value(QStringLiteral("includeSystem")).toBool(m_options.includeSystem);
     m_options.compareContents =
         options.value(QStringLiteral("compareContents")).toBool(m_options.compareContents);
-    m_options.ignoreEncoding =
-        options.value(QStringLiteral("ignoreEncoding")).toBool(m_options.ignoreEncoding);
+    m_options.contentMode = contentCompareModeFromKey(
+        options.value(QStringLiteral("contentMode")).toString(), m_options.contentMode);
     m_options.sizeMode = sizeModeFromKey(options.value(QStringLiteral("sizeMode")).toString(),
                                          m_options.sizeMode);
     m_options.sizeToleranceBytes =
@@ -2243,9 +2385,6 @@ void FolderComparePage::showRulesDialog()
 
     auto *scopeGroup = new QGroupBox(QStringLiteral("范围"), &dialog);
     QFormLayout *scopeForm = makeForm(scopeGroup);
-    auto *hidden = new QCheckBox(QStringLiteral("包含隐藏文件与文件夹"), scopeGroup);
-    hidden->setChecked(m_options.includeHidden);
-    scopeForm->addRow(QString(), hidden);
 
     auto *system = new QCheckBox(QStringLiteral("包含系统文件"), scopeGroup);
     system->setChecked(m_options.includeSystem);
@@ -2264,24 +2403,6 @@ void FolderComparePage::showRulesDialog()
     connect(recursive, &QCheckBox::toggled, depth, &QWidget::setEnabled);
     layout->addWidget(scopeGroup);
 
-    auto *contentGroup = new QGroupBox(QStringLiteral("内容"), &dialog);
-    QFormLayout *contentForm = makeForm(contentGroup);
-    auto *contents = new QCheckBox(QStringLiteral("逐字节比较文件内容"), contentGroup);
-    contents->setChecked(m_options.compareContents);
-    contents->setToolTip(
-        QStringLiteral("关闭时按大小与时间戳判断，与 Beyond Compare 默认方式一致。"));
-    contentForm->addRow(QString(), contents);
-
-    auto *ignoreEncoding =
-        new QCheckBox(QStringLiteral("编码无关（按文本内容比较）"), contentGroup);
-    ignoreEncoding->setChecked(m_options.ignoreEncoding);
-    ignoreEncoding->setToolTip(
-        QStringLiteral("按 BOM 或常见编码解码后比较，忽略 UTF-8 / UTF-16 / GB18030 等编码差异。"));
-    contentForm->addRow(QString(), ignoreEncoding);
-    ignoreEncoding->setEnabled(m_options.compareContents);
-    connect(contents, &QCheckBox::toggled, ignoreEncoding, &QWidget::setEnabled);
-    layout->addWidget(contentGroup);
-
     layout->addStretch(1);
 
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
@@ -2294,10 +2415,7 @@ void FolderComparePage::showRulesDialog()
 
     m_options.compareTimestamps = timestamps->isChecked();
     m_options.timestampToleranceSeconds = tolerance->value();
-    m_options.includeHidden = hidden->isChecked();
     m_options.includeSystem = system->isChecked();
-    m_options.compareContents = contents->isChecked();
-    m_options.ignoreEncoding = ignoreEncoding->isChecked();
     m_options.sizeMode = SizeCompareMode(sizeModeCombo->currentData().toInt());
     m_options.sizeToleranceBytes = sizeTolerance->value();
     m_options.recursive = recursive->isChecked();
@@ -2309,6 +2427,227 @@ void FolderComparePage::showRulesDialog()
     m_engine.clearCache();
     updateContentActions();
     refreshCompare();
+}
+
+void FolderComparePage::showCompareContentsDialog()
+{
+    QSettings defaultSettings;
+    defaultSettings.beginGroup(QStringLiteral("defaults"));
+    const bool showResultDefault =
+        defaultSettings.value(QStringLiteral("compareContentsShowResult"), false).toBool();
+    defaultSettings.endGroup();
+
+    ContentStats leftStats;
+    ContentStats rightStats;
+    const QStringList selected = captureSelection().paths;
+    if (selected.isEmpty() && m_engine.root()) {
+        // 没有选中具体条目时按整个比较范围统计，与参考图画出的两侧总数一致。
+        accumulateContentStats(m_engine.root(), true, &leftStats);
+        accumulateContentStats(m_engine.root(), false, &rightStats);
+    }
+    for (const QString &path : selected) {
+        const FolderNode *node = m_nodeByPath.value(path);
+        accumulateContentStats(node, true, &leftStats);
+        accumulateContentStats(node, false, &rightStats);
+    }
+
+    QDialog dialog(this);
+    dialog.setObjectName(QStringLiteral("compareContentsDialog"));
+    dialog.setWindowTitle(QStringLiteral("比较内容"));
+    dialog.setModal(true);
+    dialog.setFixedWidth(604);
+
+    auto *root = new QVBoxLayout(&dialog);
+    root->setContentsMargins(0, 0, 0, 0);
+    root->setSpacing(0);
+
+    // —— 选择内容 ——
+    auto *chooseSection = new QWidget(&dialog);
+    auto *chooseLayout = new QVBoxLayout(chooseSection);
+    chooseLayout->setContentsMargins(14, 14, 14, 0);
+    chooseLayout->setSpacing(0);
+
+    auto *chooseLabel = new QLabel(QStringLiteral("选择内容："), chooseSection);
+    chooseLabel->setObjectName(QStringLiteral("chooseLabel"));
+    chooseLayout->addWidget(chooseLabel);
+
+    auto *statsRow = new QHBoxLayout;
+    statsRow->setContentsMargins(0, 10, 0, 0);
+    statsRow->setSpacing(0);
+    statsRow->addWidget(createStatsBlock(chooseSection, leftStats, QStringLiteral("left")), 0,
+                        Qt::AlignVCenter);
+    statsRow->addStretch(1);
+    statsRow->addWidget(new ContentsGraphic(chooseSection), 0, Qt::AlignTop);
+    statsRow->addStretch(1);
+    statsRow->addWidget(createStatsBlock(chooseSection, rightStats, QStringLiteral("right")), 0,
+                        Qt::AlignVCenter);
+    chooseLayout->addLayout(statsRow);
+    chooseLayout->addSpacing(47);
+    root->addWidget(chooseSection);
+    root->addWidget(createSeparator(&dialog, true));
+
+    // —— 操作 ——
+    auto *operationSection = new QWidget(&dialog);
+    auto *opLayout = new QVBoxLayout(operationSection);
+    opLayout->setContentsMargins(14, 18, 14, 16);
+    opLayout->setSpacing(0);
+
+    auto *opTitle = new QLabel(QStringLiteral("操作："), operationSection);
+    opTitle->setObjectName(QStringLiteral("operationLabel"));
+    opLayout->addWidget(opTitle);
+    opLayout->addSpacing(9);
+
+    auto *opHint = new QLabel(QStringLiteral("比较选择文件、文件夹的内容。"), operationSection);
+    opHint->setObjectName(QStringLiteral("operationHint"));
+    opLayout->addWidget(opHint);
+    opLayout->addSpacing(12);
+
+    auto *radioCrc = new QRadioButton(QStringLiteral("CRC 比较"), operationSection);
+    radioCrc->setObjectName(QStringLiteral("radioCrc"));
+    auto *radioBinary = new QRadioButton(QStringLiteral("二进制比较(&N)"), operationSection);
+    radioBinary->setObjectName(QStringLiteral("radioBinary"));
+    auto *radioRules = new QRadioButton(QStringLiteral("基于规则的比较(&U)"), operationSection);
+    radioRules->setObjectName(QStringLiteral("radioRules"));
+    // 默认第一项；若当前会话已在按内容比较，则回显当前方式。
+    if (m_options.compareContents) {
+        radioCrc->setChecked(m_options.contentMode == ContentCompareMode::Crc);
+        radioBinary->setChecked(m_options.contentMode == ContentCompareMode::Binary);
+        radioRules->setChecked(m_options.contentMode == ContentCompareMode::Rules);
+    }
+    if (!radioCrc->isChecked() && !radioBinary->isChecked() && !radioRules->isChecked())
+        radioCrc->setChecked(true);
+    opLayout->addWidget(radioCrc);
+    opLayout->addSpacing(8);
+    opLayout->addWidget(radioBinary);
+    opLayout->addSpacing(8);
+    opLayout->addWidget(radioRules);
+    opLayout->addSpacing(15);
+
+    auto *showResult = new QCheckBox(QStringLiteral("显示结果对话框(&T)"), operationSection);
+    showResult->setObjectName(QStringLiteral("checkShowResult"));
+    showResult->setChecked(showResultDefault);
+    opLayout->addWidget(showResult);
+    root->addWidget(operationSection);
+    root->addWidget(createSeparator(&dialog, true));
+
+    // —— 过滤 ——
+    auto *filterSection = new QWidget(&dialog);
+    auto *filterLayout = new QVBoxLayout(filterSection);
+    filterLayout->setContentsMargins(14, 12, 14, 0);
+    filterLayout->setSpacing(0);
+
+    auto *filterTitle = new QLabel(QStringLiteral("过滤："), filterSection);
+    filterTitle->setObjectName(QStringLiteral("filterLabel"));
+    filterLayout->addWidget(filterTitle);
+    filterLayout->addSpacing(12);
+
+    auto *hintRow = new QHBoxLayout;
+    hintRow->setSpacing(0);
+    auto *funnelLabel = new QLabel(filterSection);
+    funnelLabel->setObjectName(QStringLiteral("filterFunnel"));
+    funnelLabel->setPixmap(makeIcon(IconKind::Funnel).pixmap(16, 16));
+    funnelLabel->setFixedSize(16, 16);
+    auto *filterHint =
+        new QLabel(QStringLiteral("选择的文件夹包含被显示或文件过滤隐藏的项目。"), filterSection);
+    filterHint->setObjectName(QStringLiteral("filterHint"));
+    hintRow->addSpacing(6);
+    hintRow->addWidget(funnelLabel, 0, Qt::AlignVCenter);
+    hintRow->addSpacing(15);
+    hintRow->addWidget(filterHint, 1, Qt::AlignVCenter);
+    filterLayout->addLayout(hintRow);
+    filterLayout->addSpacing(22);
+
+    auto *hiddenRow = new QHBoxLayout;
+    hiddenRow->setSpacing(0);
+    hiddenRow->addSpacing(36);
+    auto *includeHidden =
+        new QCheckBox(QStringLiteral("在操作中包含隐藏的项目(&I)"), filterSection);
+    includeHidden->setObjectName(QStringLiteral("checkIncludeHidden"));
+    includeHidden->setChecked(m_options.includeHidden);
+    hiddenRow->addWidget(includeHidden, 0, Qt::AlignVCenter);
+    hiddenRow->addStretch(1);
+    auto *rulesButton = new QToolButton(filterSection);
+    rulesButton->setObjectName(QStringLiteral("filterRulesButton"));
+    rulesButton->setIcon(makeIcon(IconKind::FilterList));
+    rulesButton->setIconSize(QSize(26, 26));
+    rulesButton->setFixedSize(33, 31);
+    rulesButton->setToolTip(QStringLiteral("过滤规则…"));
+    connect(rulesButton, &QToolButton::clicked, this, [this]() {
+        // 过滤按钮打开现有的规则对话框，规则关闭后立即重算。
+        showRulesDialog();
+    });
+    hiddenRow->addWidget(rulesButton, 0, Qt::AlignVCenter);
+    filterLayout->addLayout(hiddenRow);
+    root->addWidget(filterSection);
+    root->addStretch(1);
+
+    // —— 按钮 ——
+    auto *buttonRow = new QHBoxLayout;
+    buttonRow->setContentsMargins(13, 0, 13, 14);
+    buttonRow->setSpacing(13);
+    buttonRow->addStretch(1);
+    auto *startButton = new QPushButton(QStringLiteral("开始(&S)"), &dialog);
+    startButton->setObjectName(QStringLiteral("startButton"));
+    startButton->setDefault(true);
+    startButton->setMinimumSize(110, 34);
+    auto *cancelButton = new QPushButton(QStringLiteral("取消"), &dialog);
+    cancelButton->setObjectName(QStringLiteral("cancelButton"));
+    cancelButton->setMinimumSize(110, 34);
+    buttonRow->addWidget(startButton);
+    buttonRow->addWidget(cancelButton);
+    root->addLayout(buttonRow);
+    root->addWidget(createSeparator(&dialog, false));
+
+    auto *bottomRow = new QHBoxLayout;
+    bottomRow->setContentsMargins(13, 6, 14, 8);
+    bottomRow->setSpacing(0);
+    auto *dontShowAgain = new QCheckBox(QStringLiteral("不再显示(&D)"), &dialog);
+    dontShowAgain->setObjectName(QStringLiteral("checkDontShowAgain"));
+    bottomRow->addWidget(dontShowAgain);
+    bottomRow->addStretch(1);
+    root->addLayout(bottomRow);
+
+    dialog.adjustSize();
+    dialog.resize(604, qMax(666, dialog.sizeHint().height()));
+
+    connect(startButton, &QPushButton::clicked, &dialog, &QDialog::accept);
+    connect(cancelButton, &QPushButton::clicked, &dialog, &QDialog::reject);
+
+    // 取消：不写任何选项，未提交的修改全部丢弃。
+    if (dialog.exec() != QDialog::Accepted)
+        return;
+
+    ContentCompareMode mode = ContentCompareMode::Crc;
+    if (radioBinary->isChecked())
+        mode = ContentCompareMode::Binary;
+    else if (radioRules->isChecked())
+        mode = ContentCompareMode::Rules;
+
+    QSettings settings;
+    settings.beginGroup(QStringLiteral("defaults"));
+    settings.setValue(QStringLiteral("compareContentsShowResult"), showResult->isChecked());
+    settings.setValue(QStringLiteral("compareContentsSkip"), dontShowAgain->isChecked());
+    settings.setValue(QStringLiteral("compareContentsMode"), contentCompareModeKey(mode));
+    settings.setValue(QStringLiteral("compareContentsIncludeHidden"), includeHidden->isChecked());
+    settings.endGroup();
+    settings.sync();
+
+    applyContentCompareOptions(mode, includeHidden->isChecked(), showResult->isChecked());
+}
+
+void FolderComparePage::applyContentCompareOptions(ContentCompareMode mode, bool includeHidden,
+                                                    bool showResult)
+{
+    const bool hiddenChanged = m_options.includeHidden != includeHidden;
+    m_options.compareContents = true;
+    m_options.contentMode = mode;
+    m_options.includeHidden = includeHidden;
+    if (hiddenChanged)
+        m_engine.clearCache();
+    updateContentActions();
+    m_pendingResultDialog = showResult;
+    refreshCompare();
+    emit stateChanged();
 }
 
 void FolderComparePage::selectByStatus(EntryStatus status, bool includeOrphans)
@@ -3177,112 +3516,86 @@ void FolderComparePage::alignOtherSide()
 
 void FolderComparePage::compareContentsForSelection()
 {
-    const QStringList paths = captureSelection().paths;
-    if (paths.isEmpty()) {
-        QMessageBox::information(this, QStringLiteral("比较内容"),
-                                 QStringLiteral("请先选择要比较的条目。"));
+    QSettings settings;
+    settings.beginGroup(QStringLiteral("defaults"));
+    const bool skip = settings.value(QStringLiteral("compareContentsSkip"), false).toBool();
+    const ContentCompareMode mode = contentCompareModeFromKey(
+        settings.value(QStringLiteral("compareContentsMode"), QStringLiteral("crc")).toString());
+    const bool includeHidden =
+        settings.value(QStringLiteral("compareContentsIncludeHidden"), m_options.includeHidden)
+            .toBool();
+    const bool showResult =
+        settings.value(QStringLiteral("compareContentsShowResult"), false).toBool();
+    settings.endGroup();
+
+    // 勾选过「不再显示」就直接按上次选项执行；工具栏入口始终弹窗，可恢复。
+    if (!skip) {
+        showCompareContentsDialog();
+        return;
+    }
+    applyContentCompareOptions(mode, includeHidden, showResult);
+}
+
+void FolderComparePage::showContentCompareResults()
+{
+    const FolderNode *rootNode = m_engine.root();
+    if (!rootNode) {
+        QMessageBox::information(this, QStringLiteral("比较结果"),
+                                 QStringLiteral("还没有可以显示的比较结果。"));
         return;
     }
 
-    struct ContentResult {
-        QString path;
-        QString verdict;
-        QString leftDetail;
-        QString rightDetail;
-    };
-    QVector<ContentResult> results;
     int sameCount = 0;
     int diffCount = 0;
-    int orphanCount = 0;
-    int skippedDirs = 0;
-
-    for (const QString &path : paths) {
-        const FolderNode *node = m_nodeByPath.value(path);
+    int leftOnlyCount = 0;
+    int rightOnlyCount = 0;
+    QStringList differences;
+    std::function<void(const FolderNode *)> walk = [&](const FolderNode *node) {
         if (!node)
-            continue;
+            return;
         const bool leftFile = node->left.exists && !node->left.isDir;
         const bool rightFile = node->right.exists && !node->right.isDir;
-        if (!leftFile && !rightFile) {
-            ++skippedDirs;
-            continue;
+        if (leftFile || rightFile) {
+            switch (node->status) {
+            case EntryStatus::Same:
+                ++sameCount;
+                break;
+            case EntryStatus::Different:
+                ++diffCount;
+                if (differences.size() < 20)
+                    differences.append(relativePathForNode(node));
+                break;
+            case EntryStatus::LeftOnly:
+                ++leftOnlyCount;
+                break;
+            case EntryStatus::RightOnly:
+                ++rightOnlyCount;
+                break;
+            }
         }
+        for (const auto &child : node->children)
+            walk(child.get());
+    };
+    walk(rootNode);
 
-        ContentResult result;
-        result.path = path;
-        result.leftDetail = node->left.exists
-            ? QStringLiteral("%1，%2，%3")
-                  .arg(formatBytesExact(node->left.size), formatDateTime(node->left.modified),
-                       describeFileAttributes(node->left.path))
-            : QStringLiteral("（此侧没有该条目）");
-        result.rightDetail = node->right.exists
-            ? QStringLiteral("%1，%2，%3")
-                  .arg(formatBytesExact(node->right.size), formatDateTime(node->right.modified),
-                       describeFileAttributes(node->right.path))
-            : QStringLiteral("（此侧没有该条目）");
-
-        if (!leftFile || !rightFile) {
-            result.verdict = leftFile ? QStringLiteral("仅左侧存在")
-                                      : QStringLiteral("仅右侧存在");
-            ++orphanCount;
-            results.append(result);
-            continue;
-        }
-
-        qint64 differAt = -1;
-        QString error;
-        const bool identical = compareFilesByteWise(node->left.path, node->right.path, &differAt,
-                                                    &error);
-        if (!error.isEmpty()) {
-            result.verdict = QStringLiteral("无法读取：%1").arg(error);
-        } else if (identical) {
-            result.verdict = QStringLiteral("内容相同");
-            ++sameCount;
-        } else {
-            result.verdict = differAt >= 0
-                ? QStringLiteral("内容不同（第一个差异位于第 %1 字节）").arg(differAt + 1)
-                : QStringLiteral("内容不同");
-            ++diffCount;
-        }
-        results.append(result);
-    }
-
-    if (results.isEmpty()) {
-        QMessageBox::information(this, QStringLiteral("比较内容"),
-                                 QStringLiteral("所选条目都是文件夹，没有可比较的文件内容。"));
-        return;
-    }
-
-    QStringList lines;
-    const int limit = results.size() > 20 ? 20 : results.size();
-    for (int i = 0; i < limit; ++i) {
-        const ContentResult &result = results.at(i);
-        if (results.size() == 1) {
-            lines.append(QStringLiteral("相对路径：%1").arg(result.path));
-            lines.append(QStringLiteral("左侧：%1").arg(result.leftDetail));
-            lines.append(QStringLiteral("右侧：%1").arg(result.rightDetail));
-            lines.append(QStringLiteral("结果：%1").arg(result.verdict));
-        } else {
-            lines.append(QStringLiteral("%1：%2").arg(result.path, result.verdict));
-        }
-    }
-    if (results.size() > limit)
-        lines.append(QStringLiteral("…（共 %1 项，仅显示前 %2 项）").arg(results.size()).arg(limit));
-
-    QString summary = QStringLiteral("共比较 %1 项文件：相同 %2 项，不同 %3 项，仅一侧存在 %4 项。")
-                          .arg(results.size())
-                          .arg(sameCount)
-                          .arg(diffCount)
-                          .arg(orphanCount);
-    if (skippedDirs > 0)
-        summary += QStringLiteral("\n已跳过 %1 个文件夹（不比较目录内容）。").arg(skippedDirs);
+    const QString summary =
+        QStringLiteral("共比较 %1 个文件：相同 %2 个，不同 %3 个，仅左侧存在 %4 个，仅右侧存在 %5 个。"
+                       "\n比较方式：%6。")
+            .arg(sameCount + diffCount + leftOnlyCount + rightOnlyCount)
+            .arg(sameCount)
+            .arg(diffCount)
+            .arg(leftOnlyCount)
+            .arg(rightOnlyCount)
+            .arg(contentModeDisplayName(m_options.compareContents, m_options.contentMode));
 
     QMessageBox box(this);
-    box.setWindowTitle(QStringLiteral("比较内容"));
+    box.setWindowTitle(QStringLiteral("比较结果"));
     box.setIcon(QMessageBox::Information);
     box.setText(summary);
-    box.setDetailedText(lines.join(QLatin1Char('\n')));
-    if (results.size() == 1)
-        box.setInformativeText(lines.join(QLatin1Char('\n')));
+    if (!differences.isEmpty()) {
+        box.setInformativeText(QStringLiteral("有差异的文件（最多列出 20 个）："));
+        box.setDetailedText(differences.join(QLatin1Char('\n')));
+    }
     box.exec();
 }
 

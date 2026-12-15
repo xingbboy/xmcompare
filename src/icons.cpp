@@ -679,6 +679,32 @@ QIcon buildIcon(IconKind kind)
         p.drawLine(QPointF(24.0, 8.0), QPointF(8.0, 24.0));
         break;
     }
+    case IconKind::Funnel: {
+        QPolygonF funnel;
+        funnel << QPointF(4.0, 6.0) << QPointF(28.0, 6.0) << QPointF(19.5, 16.5)
+               << QPointF(19.5, 26.5) << QPointF(13.0, 23.0) << QPointF(13.0, 16.5);
+        p.setPen(QPen(kSteel.darker(135), 1.4));
+        p.setBrush(kSteel.lighter(140));
+        p.drawPolygon(funnel);
+        break;
+    }
+    case IconKind::FilterList: {
+        // 列表 + 眼睛：表示“被过滤显示的条目”。
+        drawPage(p, QRectF(3.0, 4.0, 20.0, 24.0), kSteel, false);
+        p.setPen(QPen(QColor(0x60, 0x74, 0x80), 1.5));
+        for (int i = 0; i < 3; ++i)
+            p.drawLine(QPointF(7.0, 10.0 + i * 4.5), QPointF(19.0, 10.0 + i * 4.5));
+        QPainterPath eye;
+        eye.moveTo(15.5, 24.0);
+        eye.quadTo(21.0, 28.5, 26.5, 24.0);
+        eye.quadTo(21.0, 19.5, 15.5, 24.0);
+        p.setPen(QPen(kBlue, 1.3));
+        p.setBrush(QColor(0xff, 0xff, 0xff));
+        p.drawPath(eye);
+        p.setBrush(kBlue);
+        p.drawEllipse(QPointF(21.0, 24.0), 1.9, 1.9);
+        break;
+    }
     }
 
     p.end();

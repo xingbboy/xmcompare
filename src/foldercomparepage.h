@@ -139,6 +139,8 @@ private:
     void updateContentActions();
     void updateSyncActions();
     void showRulesDialog();
+    void showCompareContentsDialog();
+    void applyContentCompareOptions(ContentCompareMode mode, bool includeHidden, bool showResult);
     void showIssuesDialog();
     void updateIssueActions();
     void selectByStatus(EntryStatus status, bool includeOrphans);
@@ -163,6 +165,7 @@ private:
     void openSelectionWithProgram(const QString &mode);
     void alignOtherSide();
     void compareContentsForSelection();
+    void showContentCompareResults();
     void showPropertiesForSelection();
     void touchSelection();
     void excludeSelection();
@@ -184,7 +187,7 @@ private:
 
     QStringList selectedPaths(QTreeView *tree) const;
     void restoreSelection(const QStringList &leftPaths, const QStringList &rightPaths);
-    void setContentMode(bool compareContents);
+    void setContentMode(bool compareContents, ContentCompareMode mode);
 
     const FolderNode *nodeForIndex(const QModelIndex &index) const;
     bool nodeMatchesStatus(const FolderNode *node) const;
@@ -224,7 +227,10 @@ private:
     QAction *m_fileAction = nullptr;
     QAction *m_refreshAction = nullptr;
     QAction *m_fastContentAction = nullptr;
-    QAction *m_byteContentAction = nullptr;
+    QAction *m_crcContentAction = nullptr;
+    QAction *m_binaryContentAction = nullptr;
+    QAction *m_rulesContentAction = nullptr;
+    QAction *m_compareContentsAction = nullptr;
     QAction *m_syncScrollAction = nullptr;
     QAction *m_syncSelectionAction = nullptr;
     QAction *m_cancelScanAction = nullptr;
@@ -277,6 +283,7 @@ private:
     bool m_lastCompareOk = false;
     bool m_syncScrollEnabled = true;
     bool m_syncSelectionEnabled = true;
+    bool m_pendingResultDialog = false;
     int m_pendingLeftScroll = -1;
     int m_pendingRightScroll = -1;
     double m_treeFontSize = 8.8;

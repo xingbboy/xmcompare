@@ -66,7 +66,7 @@ private:
     void setSessionSortByName(bool byName);
     int recentPathLimit() const;
     int defaultTimestampTolerance() const;
-    bool defaultFolderContentMode() const;
+    QString defaultFolderContentMode() const;
     QString defaultEncoding() const;
     bool autoSaveWithoutConfirm() const;
 

@@ -74,6 +74,94 @@ bool sameFileContent(const QString &leftPath, const QString &rightPath)
     return true;
 }
 
+// 逐字节比较，并给出第一个不同字节的偏移，供结果对话框显示定位信息。
+bool sameFileContentWithOffset(const QString &leftPath, const QString &rightPath, qint64 *differAt,
+                               QString *error)
+{
+    if (differAt)
+        *differAt = -1;
+    QFile leftFile(leftPath);
+    QFile rightFile(rightPath);
+    if (!leftFile.open(QIODevice::ReadOnly) || !rightFile.open(QIODevice::ReadOnly)) {
+        if (error) {
+            *error = QStringLiteral("无法读取文件：%1")
+                         .arg(QDir::toNativeSeparators(leftFile.isOpen() ? rightPath : leftPath));
+        }
+        return false;
+    }
+
+    constexpr qint64 kChunk = 64 * 1024;
+    QByteArray leftBuffer;
+    QByteArray rightBuffer;
+    qint64 offset = 0;
+    while (true) {
+        leftBuffer = leftFile.read(kChunk);
+        rightBuffer = rightFile.read(kChunk);
+        const qint64 chunk = qMin(leftBuffer.size(), rightBuffer.size());
+        for (qint64 i = 0; i < chunk; ++i) {
+            if (leftBuffer.at(int(i)) != rightBuffer.at(int(i))) {
+                if (differAt)
+                    *differAt = offset + i;
+                return false;
+            }
+        }
+        offset += chunk;
+        if (leftBuffer.size() != rightBuffer.size()) {
+            if (differAt)
+                *differAt = offset;
+            return false;
+        }
+        if (leftBuffer.isEmpty())
+            return true;
+    }
+}
+
+// 流式 CRC32（与 zlib 相同的多项式与初值），用于“CRC 比较”。
+quint32 crc32Update(quint32 crc, const QByteArray &chunk)
+{
+    static quint32 table[256];
+    static bool tableReady = false;
+    if (!tableReady) {
+        for (quint32 i = 0; i < 256; ++i) {
+            quint32 value = i;
+            for (int bit = 0; bit < 8; ++bit)
+                value = (value & 1u) ? (0xEDB88320u ^ (value >> 1)) : (value >> 1);
+            table[i] = value;
+        }
+        tableReady = true;
+    }
+    for (const char byte : chunk) {
+        crc = table[(crc ^ static_cast<quint8>(byte)) & 0xFFu] ^ (crc >> 8);
+    }
+    return crc;
+}
+
+bool sameFileCrc32(const QString &leftPath, const QString &rightPath, QString *error)
+{
+    QFile left(leftPath);
+    QFile right(rightPath);
+    if (!left.open(QIODevice::ReadOnly) || !right.open(QIODevice::ReadOnly)) {
+        if (error) {
+            *error = QStringLiteral("无法读取文件：%1")
+                         .arg(QDir::toNativeSeparators(left.isOpen() ? rightPath : leftPath));
+        }
+        return false;
+    }
+
+    constexpr qint64 kChunk = 256 * 1024;
+    quint32 leftCrc = 0xFFFFFFFFu;
+    quint32 rightCrc = 0xFFFFFFFFu;
+    while (true) {
+        const QByteArray leftBuffer = left.read(kChunk);
+        const QByteArray rightBuffer = right.read(kChunk);
+        leftCrc = crc32Update(leftCrc, leftBuffer);
+        rightCrc = crc32Update(rightCrc, rightBuffer);
+        if (leftBuffer.isEmpty() && rightBuffer.isEmpty())
+            break;
+    }
+    return (leftCrc ^ 0xFFFFFFFFu) == (rightCrc ^ 0xFFFFFFFFu);
+}
+
 bool decodeWithCodec(const QByteArray &data, const QByteArray &codecName, QString *out)
 {
     QString text;
@@ -199,6 +287,46 @@ void FolderCompareEngine::setOptions(const FolderCompareOptions &options)
 FolderCompareOptions FolderCompareEngine::options() const
 {
     return m_options;
+}
+
+QString contentCompareModeKey(ContentCompareMode mode)
+{
+    switch (mode) {
+    case ContentCompareMode::Binary:
+        return QStringLiteral("binary");
+    case ContentCompareMode::Rules:
+        return QStringLiteral("rules");
+    case ContentCompareMode::Crc:
+    default:
+        return QStringLiteral("crc");
+    }
+}
+
+ContentCompareMode contentCompareModeFromKey(const QString &key, ContentCompareMode fallback)
+{
+    if (key == QLatin1String("crc"))
+        return ContentCompareMode::Crc;
+    if (key == QLatin1String("binary"))
+        return ContentCompareMode::Binary;
+    if (key == QLatin1String("rules"))
+        return ContentCompareMode::Rules;
+    return fallback;
+}
+
+bool FolderCompareEngine::filesEqual(const QString &leftPath, const QString &rightPath,
+                                     ContentCompareMode mode, qint64 *differAt, QString *error)
+{
+    if (differAt)
+        *differAt = -1;
+    switch (mode) {
+    case ContentCompareMode::Crc:
+        return sameFileCrc32(leftPath, rightPath, error);
+    case ContentCompareMode::Rules:
+        return sameFileTextContent(leftPath, rightPath);
+    case ContentCompareMode::Binary:
+    default:
+        return sameFileContentWithOffset(leftPath, rightPath, differAt, error);
+    }
 }
 
 void FolderCompareEngine::clearCache()
@@ -620,7 +748,8 @@ EntryStatus FolderCompareEngine::evaluateFile(FolderNode *node) const
         return EntryStatus::Same;
     }
 
-    const bool skipSize = (m_options.compareContents && m_options.ignoreEncoding)
+    const bool skipSize = (m_options.compareContents
+                           && m_options.contentMode == ContentCompareMode::Rules)
         || m_options.sizeMode == SizeCompareMode::Ignore;
     if (!skipSize) {
         if (m_options.sizeMode == SizeCompareMode::Tolerance) {
@@ -631,11 +760,9 @@ EntryStatus FolderCompareEngine::evaluateFile(FolderNode *node) const
         }
     }
 
-    // 逐字节比较模式以内容为准：大小相同但时间戳不同、内容相同则视为相同。
+    // 内容比较以内容为准：大小相同但时间戳不同、内容相同则视为相同。
     if (m_options.compareContents) {
-        const bool same = m_options.ignoreEncoding
-            ? sameFileTextContent(node->left.path, node->right.path)
-            : sameFileContent(node->left.path, node->right.path);
+        const bool same = filesEqual(node->left.path, node->right.path, m_options.contentMode);
         return same ? EntryStatus::Same : EntryStatus::Different;
     }
 

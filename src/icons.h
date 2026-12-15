@@ -61,7 +61,9 @@ enum class IconKind {
     MoveFolder,
     Clock,
     NewFolder,
-    Remove
+    Remove,
+    Funnel,
+    FilterList
 };
 
 QIcon makeIcon(IconKind kind);

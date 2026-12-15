@@ -231,6 +231,114 @@ void testEolAndEncoding()
           fallback == QStringLiteral("中文").toUtf8() && !encodeError.isEmpty());
 }
 
+const FolderNode *findNodeByRelativePath(const FolderNode *node, const QString &path)
+{
+    if (!node || path.isEmpty())
+        return nullptr;
+    const FolderNode *current = node;
+    const QStringList parts = path.split(QLatin1Char('/'));
+    for (const QString &part : parts) {
+        const FolderNode *next = nullptr;
+        for (const auto &child : current->children) {
+            if (child->name == part) {
+                next = child.get();
+                break;
+            }
+        }
+        if (!next)
+            return nullptr;
+        current = next;
+    }
+    return current;
+}
+
+// 「比较内容」对话框里的三种内容方式必须各自真实生效。
+void testContentCompareModes(const QString &tempDir)
+{
+    const QString left = tempDir + QStringLiteral("/content-left");
+    const QString right = tempDir + QStringLiteral("/content-right");
+    QDir(left).removeRecursively();
+    QDir(right).removeRecursively();
+    QDir().mkpath(left);
+    QDir().mkpath(right);
+
+    const QByteArray payload(4096, 'a');
+    QByteArray changed = payload;
+    changed[2048] = 'b';
+    writeFile(left + QStringLiteral("/same.bin"), payload);
+    writeFile(right + QStringLiteral("/same.bin"), payload);
+    writeFile(left + QStringLiteral("/changed.bin"), payload);
+    writeFile(right + QStringLiteral("/changed.bin"), changed);
+    // 同一段文本，一侧 UTF-8、一侧 UTF-16LE：字节不同、解码后相同。
+    writeFile(left + QStringLiteral("/text.txt"),
+              QStringLiteral("第一行\n第二行\n").toUtf8());
+    writeFile(right + QStringLiteral("/text.txt"),
+              TextCompareEngine::encodeForWrite(QStringLiteral("第一行\n第二行\n"),
+                                                QStringLiteral("UTF-16LE"),
+                                                QStringLiteral("Unix"),
+                                                QByteArray("\xFF\xFE")));
+    writeFile(left + QStringLiteral("/.hidden.txt"), QByteArray("hidden"));
+    writeFile(right + QStringLiteral("/.hidden.txt"), QByteArray("hidden"));
+
+    const auto statusFor = [&](bool compareContents, ContentCompareMode mode, const QString &name,
+                               bool *found) {
+        FolderCompareOptions options;
+        options.compareContents = compareContents;
+        options.contentMode = mode;
+        FolderCompareEngine engine;
+        engine.setOptions(options);
+        QString error;
+        if (!engine.compare(left, right, &error)) {
+            *found = false;
+            return EntryStatus::Different;
+        }
+        const FolderNode *node = findNodeByRelativePath(engine.root(), name);
+        *found = node != nullptr;
+        return node ? node->status : EntryStatus::Different;
+    };
+
+    bool found = false;
+    {
+        const EntryStatus rulesStatus =
+            statusFor(true, ContentCompareMode::Rules, QStringLiteral("text.txt"), &found);
+        check(QStringLiteral("内容比较：按规则忽略编码差异"),
+              rulesStatus == EntryStatus::Same && found,
+              QStringLiteral("status=%1 found=%2").arg(int(rulesStatus)).arg(found));
+    }
+    check(QStringLiteral("内容比较：CRC 判定相同"),
+          statusFor(true, ContentCompareMode::Crc, QStringLiteral("same.bin"), &found)
+                  == EntryStatus::Same
+              && found);
+    check(QStringLiteral("内容比较：CRC 判定不同"),
+          statusFor(true, ContentCompareMode::Crc, QStringLiteral("changed.bin"), &found)
+                  == EntryStatus::Different
+              && found);
+    check(QStringLiteral("内容比较：CRC 把编码差异判为不同"),
+          statusFor(true, ContentCompareMode::Crc, QStringLiteral("text.txt"), &found)
+                  == EntryStatus::Different
+              && found);
+    check(QStringLiteral("内容比较：二进制判定相同"),
+          statusFor(true, ContentCompareMode::Binary, QStringLiteral("same.bin"), &found)
+                  == EntryStatus::Same
+              && found);
+    check(QStringLiteral("内容比较：二进制判定不同"),
+          statusFor(true, ContentCompareMode::Binary, QStringLiteral("changed.bin"), &found)
+                  == EntryStatus::Different
+              && found);
+    check(QStringLiteral("内容比较：按规则仍能发现字节不同"),
+          statusFor(true, ContentCompareMode::Rules, QStringLiteral("changed.bin"), &found)
+                  == EntryStatus::Different
+              && found);
+    // 默认不包含隐藏项目（与参考图里「在操作中包含隐藏的项目」默认未勾选一致）。
+    statusFor(false, ContentCompareMode::Crc, QStringLiteral(".hidden.txt"), &found);
+    check(QStringLiteral("内容比较：默认不包含隐藏项目"), !found);
+    // 快速比较（大小 + 时间戳）仍然存在：大小相同、内容不同也判为相同。
+    check(QStringLiteral("内容比较：快速比较不受内容方式影响"),
+          statusFor(false, ContentCompareMode::Crc, QStringLiteral("changed.bin"), &found)
+                  == EntryStatus::Same
+              && found);
+}
+
 void runUnitTests(const QString &tempDir)
 {
     std::printf("=== XmCompare 单元测试 ===\n");
@@ -239,6 +347,7 @@ void runUnitTests(const QString &tempDir)
     testDiffSections();
     testSessionStore(tempDir);
     testEolAndEncoding();
+    testContentCompareModes(tempDir);
 
     std::printf("\n结果：通过 %d 项，失败 %d 项\n", gPass, gFail);
     for (const QString &name : gFailed)
