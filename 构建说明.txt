@@ -1,0 +1,38 @@
+XmCompare 构建说明（Windows）
+================================
+
+环境要求
+- Windows 10 及以上（Qt 5.15 构建可运行 Windows 7 SP1）
+- CMake 3.16+
+- Qt 5.15 LTS 或 Qt 6.2+（Widgets、Network 模块）
+
+一、Qt 5.15 + MSVC 2019（x64）
+------------------------------
+cmake -S . -B build-qt5 -G "Visual Studio 16 2019" -A x64 ^
+      -DCMAKE_PREFIX_PATH=C:\Qt\5.15.2\msvc2019_64 ^
+      -DXMCOMPARE_QT_MAJOR=5
+cmake --build build-qt5 --config Release
+
+生成：build-qt5\Release\xmcompare.exe
+如需单元测试：在第一条命令追加 -DXMCOMPARE_BUILD_TESTS=ON，然后运行 build-qt5\Release\xmcompare_tests.exe
+
+二、Qt 6（MSVC 2022 x64）
+-------------------------
+cmake -S . -B build-qt6 -G "Visual Studio 17 2022" -A x64 ^
+      -DCMAKE_PREFIX_PATH=C:\Qt\6.8.0\msvc2022_64 ^
+      -DXMCOMPARE_QT_MAJOR=6
+cmake --build build-qt6 --config Release
+
+生成：build-qt6\Release\xmcompare.exe
+
+三、Qt 6（MinGW，可选）
+-----------------------
+cmake -S . -B build-mingw -G "MinGW Makefiles" ^
+      -DCMAKE_PREFIX_PATH=C:\Qt\6.8.0\mingw_64 ^
+      -DXMCOMPARE_QT_MAJOR=6
+cmake --build build-mingw -j
+
+四、说明
+- 不指定 -DXMCOMPARE_QT_MAJOR 时优先查找 Qt6，找不到回退 Qt5。
+- 运行前把 Qt 的 bin 目录（如 C:\Qt\6.8.0\msvc2022_64\bin）加入 PATH，或用 windeployqt 部署依赖。
+- 命令行启动：xmcompare --folder <左侧目录> <右侧目录> 或 xmcompare --text <左侧文件> <右侧文件>。
