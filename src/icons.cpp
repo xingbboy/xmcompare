@@ -657,17 +657,6 @@ QIcon buildIcon(IconKind kind)
         drawArrowToward(p, QPointF(17.0, 22.0), QPointF(5.0, 9.0), kRed, 2.2, 5.2);
         break;
     }
-    case IconKind::Rename: {
-        p.setPen(QPen(kSteel.darker(130), 1.2));
-        p.setBrush(QColor(0xcf, 0xdc, 0xe8));
-        QPolygonF pencil;
-        pencil << QPointF(6.0, 26.0) << QPointF(8.0, 19.0) << QPointF(21.0, 6.0)
-               << QPointF(26.0, 11.0) << QPointF(13.0, 24.0);
-        p.drawPolygon(pencil);
-        p.setPen(QPen(kSteel.darker(150), 1.2));
-        p.drawLine(QPointF(8.5, 20.0), QPointF(12.5, 24.0));
-        break;
-    }
     case IconKind::Clock: {
         p.setPen(QPen(kSteel.darker(120), 1.6));
         p.setBrush(QColor(0xff, 0xff, 0xff));

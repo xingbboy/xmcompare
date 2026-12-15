@@ -2872,18 +2872,11 @@ void FolderComparePage::showContextMenu(QTreeView *tree, bool leftSide, const QP
 
     menu.addSeparator();
 
-    // —— 删除、重命名、属性、接触 ——
+    // —— 删除、属性、接触 ——
     QAction *deleteAction = menu.addAction(makeIcon(IconKind::Remove),
                                            QStringLiteral("删除(D)..."));
     deleteAction->setEnabled(snapshot.existingOnActive > 0);
     connect(deleteAction, &QAction::triggered, this, &FolderComparePage::deleteSelection);
-
-    QAction *renameAction = menu.addAction(makeIcon(IconKind::Rename),
-                                           QStringLiteral("重命名(R)..."));
-    renameAction->setShortcut(QKeySequence(QStringLiteral("F2")));
-    // 重命名只能作用于单个条目：多选时禁用，行为保持确定。
-    renameAction->setEnabled(single && activeEntry != nullptr);
-    connect(renameAction, &QAction::triggered, this, &FolderComparePage::renameSelection);
 
     QAction *propertiesAction = menu.addAction(QStringLiteral("属性(A)..."));
     propertiesAction->setEnabled(!selectedPathsForAction.isEmpty());
@@ -3406,48 +3399,6 @@ void FolderComparePage::transferSelectionToFolder(bool moveSource)
                                  .arg(failures.size())
                                  .arg(failures.mid(0, 12).join(QLatin1Char('\n'))));
     }
-}
-
-void FolderComparePage::renameSelection()
-{
-    const FolderNode *node = currentActiveNode();
-    const FolderEntry *entry = activeEntryFor(node);
-    if (!entry) {
-        QMessageBox::information(this, QStringLiteral("重命名"),
-                                 QStringLiteral("当前侧没有可重命名的条目。"));
-        return;
-    }
-
-    bool ok = false;
-    QString name = QInputDialog::getText(this, QStringLiteral("重命名"),
-                                         QStringLiteral("新名称："), QLineEdit::Normal,
-                                         entry->name, &ok);
-    name = name.trimmed();
-    if (!ok || name.isEmpty() || name == entry->name)
-        return;
-    if (name.contains(QLatin1Char('/')) || name.contains(QLatin1Char('\\'))) {
-        QMessageBox::warning(this, QStringLiteral("重命名"),
-                             QStringLiteral("名称不能包含路径分隔符。"));
-        return;
-    }
-
-    const QString parent = QFileInfo(entry->path).absolutePath();
-    const QString target = QDir(parent).filePath(name);
-    if (QFileInfo::exists(target)) {
-        QMessageBox::warning(this, QStringLiteral("重命名"),
-                             QStringLiteral("同名条目已存在：%1").arg(name));
-        return;
-    }
-
-    const bool renamed = entry->isDir ? QDir().rename(entry->path, target)
-                                      : QFile::rename(entry->path, target);
-    if (!renamed) {
-        QMessageBox::warning(this, QStringLiteral("重命名"),
-                             QStringLiteral("重命名失败：%1")
-                                 .arg(QDir::toNativeSeparators(entry->path)));
-        return;
-    }
-    refreshCompare();
 }
 
 void FolderComparePage::showPropertiesForSelection()

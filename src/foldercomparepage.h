@@ -163,7 +163,6 @@ private:
     void openSelectionWithProgram(const QString &mode);
     void alignOtherSide();
     void compareContentsForSelection();
-    void renameSelection();
     void showPropertiesForSelection();
     void touchSelection();
     void excludeSelection();

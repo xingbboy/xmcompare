@@ -59,7 +59,6 @@ enum class IconKind {
     MoveSide,
     CopyFolder,
     MoveFolder,
-    Rename,
     Clock,
     NewFolder,
     Remove
